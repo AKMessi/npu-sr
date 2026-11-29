@@ -32,8 +32,8 @@ from .ffmpeg import (
     tool_path,
     write_frame,
 )
-from .image import infer_y, postprocess, preprocess
-from .model import manifest_spec, resolve_model, sha256, validate_model
+from .image import enhance_image, infer_y, postprocess, preprocess
+from .model import manifest_spec, model_directory, resolve_model, sha256, validate_model
 from .monitoring import AcceleratorTelemetry, memory_usage, power_state
 from .runtime import Runtime
 from .stream import Frame, process_stream
@@ -64,6 +64,7 @@ class VideoSettings:
     neural_strength: float = 1.0
     verify_full: bool = False
     include_audit_hashes: bool = True
+    denoise_strength: float | None = None
 
 
 PRESETS = {
@@ -89,6 +90,45 @@ PRESETS = {
         "device": "npu",
         "decode": "hardware",
         "encode": "hardware",
+        "codec": "av1",
+    },
+    "turbo": {
+        "model": "quicksrnet-small-rgb-x2-int8",
+        "frame_format": "rgb24",
+        "npu_performance": "burst",
+        "neural_strength": 1.0,
+        "pipeline_depth": 2,
+        "device": "npu",
+        "decode": "hardware",
+        "encode": "hardware",
+        "codec": "av1",
+    },
+    "rgb-quality": {
+        "model": "quicksrnet-medium-rgb-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+    },
+    "4x": {
+        "model": "quicksrnet-medium-rgb-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "burst",
+        "pipeline_depth": 2,
+        "codec": "av1",
+    },
+    "anime": {
+        "model": "realesr-animevideov3-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+    },
+    "restore": {
+        "model": "realesr-general-x4v3",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
         "codec": "av1",
     },
 }
@@ -147,13 +187,22 @@ def select_codecs(
     return dec_hw, enc_hw, {"decode": dec_ev, "encode": enc_ev}
 
 
-def frames(process: PipeProcess, info: VideoInfo, pixel_format: str = "rgb24") -> Iterator[Frame]:
+def frames(
+    process: PipeProcess,
+    info: VideoInfo,
+    pixel_format: str = "rgb24",
+    *,
+    ring_size: int | None = None,
+) -> Iterator[Frame]:
     """A sequential source today; no seeking or known frame count is required."""
     assert process.process.stdout is not None
+    frame_size = info.bytes_for(pixel_format)
+    ring = [bytearray(frame_size) for _ in range(ring_size)] if ring_size else None
     index = 0
     while True:
         started = perf_counter()
-        frame = read_frame(process.process.stdout, info.bytes_for(pixel_format))
+        target = ring[index % len(ring)] if ring is not None else None
+        frame = read_frame(process.process.stdout, frame_size, target)
         if frame is None:
             return
         yield Frame(index, frame, (perf_counter() - started) * 1000, started)
@@ -195,11 +244,23 @@ def process_video(
     }
     ffmpeg = tool_path(settings.ffmpeg)
     info = probe(source, ffmpeg)
-    model_file = resolve_model(settings.model)
+    if settings.denoise_strength is not None:
+        if settings.model != "realesr-general-x4v3":
+            raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
+        from .acquire_models import acquire_blended_general
+
+        model_file = acquire_blended_general(model_directory(), settings.denoise_strength)
+    else:
+        model_file = resolve_model(settings.model)
     preview_manifest = validate_model(model_file)
     preview_spec = manifest_spec(preview_manifest)
-    if preview_spec.task != "upscale" or preview_spec.scale != 2:
-        raise SRException("Video requires a 2x super-resolution model.")
+    if preview_spec.task != "upscale" or preview_spec.scale not in {2, 4}:
+        raise SRException("Video requires a 2x or 4x super-resolution model.")
+    scale = preview_spec.scale
+
+    frame_format = settings.frame_format
+    if preview_spec.color_space == "rgb" and frame_format == "nv12":
+        raise SRException("Native RGB models require --frame-format rgb24.")
 
     # Decide if we can activate the zero-copy NHWC uint8-I/O QNN HTP fast path.
     fast_plan = None
@@ -207,12 +268,20 @@ def process_video(
     derived_key = None
     use_fast_nv12 = (
         settings.device in {"npu", "auto"}
-        and settings.frame_format == "nv12"
+        and frame_format == "nv12"
         and settings.neural_strength == 1.0
         and preview_spec.input_channels == 1
+        and preview_spec.color_space == "luminance"
         and info.color_range in {"unknown", "tv"}
     )
-    if use_fast_nv12:
+    use_fast_rgb = (
+        settings.device in {"npu", "auto"}
+        and frame_format == "rgb24"
+        and settings.neural_strength == 1.0
+        and preview_spec.color_space == "rgb"
+        and preview_spec.input_channels == 3
+    )
+    if use_fast_nv12 or use_fast_rgb:
         from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
 
         if can_specialize_nhwc(model_file):
@@ -228,7 +297,7 @@ def process_video(
                 fast_plan.tile_width,
                 graph_cache_root,
                 io_dtype="uint8",
-                limited_range=True,
+                limited_range=use_fast_nv12,
             )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
@@ -242,9 +311,10 @@ def process_video(
 
     def _init_runtime() -> Runtime:
         if derived_graph is not None and fast_plan is not None:
-            scale = preview_spec.scale
-            in_shape = [1, fast_plan.tile_height, fast_plan.tile_width, 1]
-            out_shape = [1, fast_plan.tile_height * scale, fast_plan.tile_width * scale, 1]
+            in_ch = preview_spec.input_channels
+            out_ch = preview_spec.out_channels
+            in_shape = [1, fast_plan.tile_height, fast_plan.tile_width, in_ch]
+            out_shape = [1, fast_plan.tile_height * scale, fast_plan.tile_width * scale, out_ch]
             rt = Runtime(
                 model_file,
                 settings.device,
@@ -281,7 +351,7 @@ def process_video(
             inspect_timeline, source, ffmpeg, info, settings.verify_full
         )
         codec_future = init_pool.submit(
-            select_codecs, ffmpeg, source, info, settings, preview_spec.scale, output.suffix.lower()
+            select_codecs, ffmpeg, source, info, settings, scale, output.suffix.lower()
         )
         version_future = init_pool.submit(_ffmpeg_version)
         runtime = _init_runtime()
@@ -290,26 +360,37 @@ def process_video(
         version = version_future.result()
 
     source_frames = input_validation["count"]
-    if runtime.spec.task != "upscale" or runtime.spec.scale != 2:
-        raise SRException("Video requires a 2x super-resolution model.")
+    if runtime.spec.task != "upscale" or runtime.spec.scale not in {2, 4}:
+        raise SRException("Video requires a 2x or 4x super-resolution model.")
+    scale = runtime.spec.scale
+    ring_slots = settings.pipeline_depth + 4
     planar = None
-    if settings.frame_format == "nv12":
+    if frame_format == "nv12":
         from .planar import FastNV12Enhancer, NV12Enhancer
 
         if runtime.backend == "npu" and runtime.io_dtype == "uint8" and fast_plan is not None:
-            planar = FastNV12Enhancer(info, runtime, fast_plan)
+            planar = FastNV12Enhancer(info, runtime, fast_plan, ring_size=ring_slots)
         elif runtime.spec.input_channels in {2, 6}:
             from .temporal import TemporalNV12Enhancer
 
             planar = TemporalNV12Enhancer(info, runtime, settings.neural_strength)
         else:
             planar = NV12Enhancer(info, runtime, settings.neural_strength)
-    elif settings.frame_format != "rgb24":
+    elif frame_format != "rgb24":
         raise SRException("Frame format must be rgb24 or nv12.")
-    elif runtime.spec.input_channels != 1:
+    elif runtime.spec.input_channels not in {1, 3}:
         raise SRException("Temporal models require --frame-format nv12.")
     elif settings.neural_strength != 1:
         raise SRException("Neural blending requires --frame-format nv12.")
+    elif (
+        runtime.spec.color_space == "rgb"
+        and runtime.backend == "npu"
+        and runtime.io_dtype == "uint8"
+        and fast_plan is not None
+    ):
+        from .planar import FastRGBVideoEnhancer
+
+        planar = FastRGBVideoEnhancer(info, runtime, fast_plan, ring_size=ring_slots)
     software_av1 = "libaom-av1"
     if not hardware_encode and settings.codec == "av1":
         software_av1 = software_av1_encoder(ffmpeg)
@@ -330,7 +411,7 @@ def process_video(
                 "backend": runtime.label,
                 "codec_evidence": codec_evidence,
                 "codec": settings.codec,
-                "output_resolution": [info.width * 2, info.height * 2],
+                "output_resolution": [info.width * scale, info.height * scale],
             }
         )
     phases: defaultdict[str, deque[float]] = defaultdict(lambda: deque(maxlen=8192))
@@ -352,6 +433,10 @@ def process_video(
         if planar:
             return planar.process(raw)
         image = Image.frombytes("RGB", (info.width, info.height), raw)
+        if runtime.spec.color_space == "rgb":
+            timings: dict[str, float] = {}
+            out_img, _ = enhance_image(image, runtime, timings=timings)
+            return out_img.tobytes(), timings
         before = perf_counter()
         prepared = preprocess(image, runtime.spec)
         timings = {"preprocessing_ms": (perf_counter() - before) * 1000}
@@ -430,13 +515,13 @@ def process_video(
                 source,
                 temporary,
                 info,
-                2,
+                scale,
                 settings.codec,
                 hardware_encode,
                 settings.audio,
                 settings.bitrate,
                 settings.quality,
-                settings.frame_format,
+                frame_format,
                 software_av1,
             ),
             input_pipe=True,
@@ -444,7 +529,7 @@ def process_video(
         watcher.start()
         assert encoder.process.stdin is not None
         queue_peaks = process_stream(
-            frames(decoder, info, settings.frame_format),
+            frames(decoder, info, frame_format, ring_size=ring_slots),
             enhance,
             lambda data: write_frame(encoder.process.stdin, data),
             record,
@@ -503,7 +588,7 @@ def process_video(
                 "Encoded output failed validation; no output published. "
                 "Try another codec or explicit software encode. " + str(exc)
             ) from exc
-        expected_size = (info.width * 2, info.height * 2)
+        expected_size = (info.width * scale, info.height * scale)
         if (
             (actual.frames is not None and actual.frames != completed)
             or encoded_frames != completed

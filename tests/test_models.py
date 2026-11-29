@@ -132,11 +132,13 @@ def test_all_models_strict_qnn_and_numerical_agreement(identifier):
     cpu, npu = Runtime(path, "cpu"), Runtime(path, "npu")
     tensor = np.random.default_rng(42).uniform(0.2, 0.8, cpu.input_shape).astype(np.float32)
     expected = cpu.run(tensor)
+    mae_limit = 0.005 if cpu.spec.quantized else 0.003
+    max_limit = 0.045 if cpu.spec.quantized else 0.035
     for _ in range(3):
         actual = npu.run(tensor)
-        # FP16 HTP accumulates differently; bound both MAE and extreme deviation.
-        assert np.mean(np.abs(expected - actual)) < 0.003
-        assert np.max(np.abs(expected - actual)) < 0.035
+        # FP16/INT8 HTP accumulates differently; bound both MAE and extreme deviation.
+        assert np.mean(np.abs(expected - actual)) < mae_limit
+        assert np.max(np.abs(expected - actual)) < max_limit
     assert npu.evidence["executed_kernel_counts"] == {"QNNExecutionProvider": 1}
 
 
@@ -189,6 +191,8 @@ def test_denoising_improves_seeded_gaussian_noise():
 @pytest.mark.parametrize("identifier", list(MODELS))
 def test_snapdragon_directml_execution(identifier):
     """Manual Snapdragon hardware group; generic CI has no proven GPU path."""
+    if model_spec(identifier).quantized:
+        pytest.skip("INT8 QAT models target Qualcomm Hexagon NPU rather than DirectML GPU")
     runtime = Runtime(model_path(identifier=identifier), "gpu")
     assert runtime.evidence["executed_kernel_counts"] == {"DmlExecutionProvider": 1}
     x = np.full(runtime.input_shape, 0.5, np.float32)

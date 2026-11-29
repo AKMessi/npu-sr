@@ -9,7 +9,7 @@ from PIL import Image
 from .errors import SRException
 from .fast_graph import TilePlan
 from .ffmpeg import VideoInfo
-from .image import LuminanceInput, infer_y
+from .image import LuminanceInput, infer_y, stitch_tile_feathered
 from .runtime import Runtime
 
 
@@ -173,7 +173,9 @@ class FastNV12Enhancer:
       for very high resolution inputs (e.g. 4K->8K) or heavy models.
     """
 
-    def __init__(self, info: VideoInfo, runtime: Runtime, plan: TilePlan) -> None:
+    def __init__(
+        self, info: VideoInfo, runtime: Runtime, plan: TilePlan, *, ring_size: int | None = None
+    ) -> None:
         if info.color_range not in {"unknown", "tv"}:
             raise SRException(
                 "NV12 enhancement requires limited-range SDR; use --frame-format rgb24."
@@ -193,6 +195,9 @@ class FastNV12Enhancer:
         self.out_uv_bytes = self.out_uv_width * self.out_uv_height * 2
         self.expected_in_bytes = info.bytes_for("nv12")
         self._uv_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="npu-sr-uv")
+        out_total = self.out_y_bytes + self.out_uv_bytes
+        self._ring = [bytearray(out_total) for _ in range(ring_size)] if ring_size else None
+        self._ring_idx = 0
 
         # Pre-allocate tiled scratch buffers only when tiling is required.
         if not plan.full_frame:
@@ -217,7 +222,11 @@ class FastNV12Enhancer:
         started = perf_counter()
         pixels = np.frombuffer(raw, np.uint8)
         uv_in = pixels[self.in_y_bytes :].reshape(info.height // 2, info.width // 2, 2)
-        out_buf = bytearray(self.out_y_bytes + self.out_uv_bytes)
+        if self._ring is not None:
+            out_buf = self._ring[self._ring_idx]
+            self._ring_idx = (self._ring_idx + 1) % len(self._ring)
+        else:
+            out_buf = bytearray(self.out_y_bytes + self.out_uv_bytes)
 
         # Launch U and V bicubic upscaling concurrently on two Oryon cores BEFORE invoking NPU.
         fut_u = self._uv_pool.submit(
@@ -263,7 +272,8 @@ class FastNV12Enhancer:
             th, tw = self.plan.tile_height, self.plan.tile_width
             ch, cw = self.plan.core_height, self.plan.core_width
             border = halo * scale
-            y_out_2d = y_out[0, :, :, 0]
+            feather = min(4 * scale, border)
+            y_out_hwc = y_out[0]
             for top in range(0, info.height, ch):
                 for left in range(0, info.width, cw):
                     t0 = perf_counter()
@@ -275,10 +285,16 @@ class FastNV12Enhancer:
                     t0 = perf_counter()
                     kept_h = min(ch, info.height - top) * scale
                     kept_w = min(cw, info.width - left) * scale
-                    y_out_2d[
-                        top * scale : top * scale + kept_h,
-                        left * scale : left * scale + kept_w,
-                    ] = self._tile_out[0, border : border + kept_h, border : border + kept_w, 0]
+                    stitch_tile_feathered(
+                        y_out_hwc,
+                        self._tile_out[0],
+                        top * scale,
+                        left * scale,
+                        kept_h,
+                        kept_w,
+                        border,
+                        feather,
+                    )
                     stitch_s += perf_counter() - t0
             extract_ms = extract_s * 1000
             inf_ms = inf_s * 1000
@@ -309,3 +325,126 @@ class FastNV12Enhancer:
 
     def close(self) -> None:
         self._uv_pool.shutdown(wait=True)
+
+
+class FastRGBVideoEnhancer:
+    """Zero-copy NHWC uint8-I/O RGB24 video enhancer for native RGB 2x/4x models on Hexagon NPU.
+
+    - Consumes raw RGB24 bytes directly as [1, H, W, 3] uint8 (no CPU float32 normalization,
+      no RGB<->YCbCr conversion, no output tobytes() copy).
+    - Supports both single-call full-frame execution and edge-padded large-tile NHWC execution
+      for 4x restoration models (e.g. Real-ESRGAN Compact v3) or 4K inputs.
+    """
+
+    def __init__(
+        self, info: VideoInfo, runtime: Runtime, plan: TilePlan, *, ring_size: int | None = None
+    ) -> None:
+        if runtime.io_dtype != "uint8" or runtime.layout != "nhwc":
+            raise SRException("FastRGBVideoEnhancer requires an NHWC uint8-I/O runtime.")
+        if runtime.spec.color_space != "rgb":
+            raise SRException("FastRGBVideoEnhancer requires a native RGB model.")
+        self.info = info
+        self.runtime = runtime
+        self.plan = plan
+        self.scale = runtime.spec.scale
+        self.out_width = info.width * self.scale
+        self.out_height = info.height * self.scale
+        self.expected_in_bytes = info.bytes_for("rgb24")
+        self.out_bytes = self.out_width * self.out_height * 3
+        self._ring = [bytearray(self.out_bytes) for _ in range(ring_size)] if ring_size else None
+        self._ring_idx = 0
+
+        if not plan.full_frame:
+            pad_h = info.height + (-info.height % plan.core_height) + 2 * plan.halo
+            pad_w = info.width + (-info.width % plan.core_width) + 2 * plan.halo
+            self._padded = np.empty((pad_h, pad_w, 3), dtype=np.uint8)
+            self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 3), dtype=np.uint8)
+            self._tile_out = np.empty(
+                (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 3),
+                dtype=np.uint8,
+            )
+        else:
+            self._padded = None
+            self._tile_in = None
+            self._tile_out = None
+
+    def process(self, raw: bytes | bytearray) -> tuple[bytearray, dict[str, float]]:
+        info = self.info
+        if len(raw) != self.expected_in_bytes:
+            raise SRException("Invalid RGB24 frame byte count.")
+
+        started = perf_counter()
+        if self._ring is not None:
+            out_buf = self._ring[self._ring_idx]
+            self._ring_idx = (self._ring_idx + 1) % len(self._ring)
+        else:
+            out_buf = bytearray(self.out_bytes)
+        rgb_out = np.frombuffer(out_buf, np.uint8).reshape(1, self.out_height, self.out_width, 3)
+
+        if self.plan.full_frame:
+            rgb_in = np.frombuffer(raw, np.uint8).reshape(1, info.height, info.width, 3)
+            pre_ms = (perf_counter() - started) * 1000
+            t_inf = perf_counter()
+            self.runtime.run_into(rgb_in, rgb_out)
+            inf_ms = (perf_counter() - t_inf) * 1000
+            extract_ms, stitch_ms = 0.0, 0.0
+        else:
+            assert self._padded is not None
+            assert self._tile_in is not None
+            assert self._tile_out is not None
+            source_rgb = np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3)
+            halo = self.plan.halo
+            padded = self._padded
+            core = padded[halo : halo + info.height, halo : halo + info.width]
+            core[:] = source_rgb
+            rows = padded[halo : halo + info.height]
+            rows[:, :halo] = core[:, :1]
+            rows[:, halo + info.width :] = core[:, -1:]
+            padded[:halo] = padded[halo]
+            padded[halo + info.height :] = padded[halo + info.height - 1]
+            pre_ms = (perf_counter() - started) * 1000
+
+            extract_s, inf_s, stitch_s = 0.0, 0.0, 0.0
+            scale = self.scale
+            th, tw = self.plan.tile_height, self.plan.tile_width
+            ch, cw = self.plan.core_height, self.plan.core_width
+            border = halo * scale
+            feather = min(4 * scale, border)
+            out_hwc = rgb_out[0]
+            for top in range(0, info.height, ch):
+                for left in range(0, info.width, cw):
+                    t0 = perf_counter()
+                    self._tile_in[0] = padded[top : top + th, left : left + tw]
+                    extract_s += perf_counter() - t0
+                    t0 = perf_counter()
+                    self.runtime.run_into(self._tile_in, self._tile_out)
+                    inf_s += perf_counter() - t0
+                    t0 = perf_counter()
+                    kept_h = min(ch, info.height - top) * scale
+                    kept_w = min(cw, info.width - left) * scale
+                    stitch_tile_feathered(
+                        out_hwc,
+                        self._tile_out[0],
+                        top * scale,
+                        left * scale,
+                        kept_h,
+                        kept_w,
+                        border,
+                        feather,
+                    )
+                    stitch_s += perf_counter() - t0
+            extract_ms = extract_s * 1000
+            inf_ms = inf_s * 1000
+            stitch_ms = stitch_s * 1000
+
+        timings = {
+            "preprocessing_ms": pre_ms,
+            "tile_extraction_ms": extract_ms,
+            "inference_ms": inf_ms,
+            "stitching_ms": stitch_ms,
+            "postprocessing_ms": 0.0,
+        }
+        return out_buf, timings
+
+    def close(self) -> None:
+        """No background threads to release."""

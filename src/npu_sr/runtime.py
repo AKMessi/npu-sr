@@ -136,11 +136,12 @@ class Runtime:
             catalog_started = perf_counter()
             device = ensure_qnn()
             self.startup_phases["catalog_ms"] = (perf_counter() - catalog_started) * 1000
+            fp16_flag = "0" if self.spec.quantized else "1"
             options.add_provider_for_devices(
                 [device],
                 {
                     "backend_type": "htp",
-                    "enable_htp_fp16_precision": "1",
+                    "enable_htp_fp16_precision": fp16_flag,
                     "htp_performance_mode": self.performance_mode,
                     "htp_graph_finalization_optimization_mode": "3",
                 },
@@ -148,7 +149,10 @@ class Runtime:
             if self.cache_dir is not None:
                 from .cache import ContextCache
 
-                extra_sig = {"htp_opt_mode": "3"}
+                extra_sig: dict[str, Any] = {
+                    "htp_opt_mode": "3",
+                    "htp_fp16": fp16_flag,
+                }
                 if self.graph_key is not None:
                     extra_sig.update(
                         graph_key=self.graph_key,
@@ -175,6 +179,10 @@ class Runtime:
                         "ep.context_file_path", str(cache.pending.resolve())
                     )
         else:
+            if self.spec.quantized:
+                raise NPUUnavailable(
+                    "INT8 QAT models target Qualcomm Hexagon NPU; use the FP16 model on GPU."
+                )
             if "DmlExecutionProvider" not in ort.get_available_providers():
                 raise NPUUnavailable(
                     "DirectML GPU provider unavailable; GPU mode cannot fall back."

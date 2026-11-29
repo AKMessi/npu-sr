@@ -18,7 +18,7 @@ from .benchmark import save_report, statistics
 from .diagnostics import hardware_info
 from .errors import SRException
 from .evaluate import quality_metrics
-from .image import infer_y, load_image, postprocess, preprocess
+from .image import enhance_image, load_image
 from .model import model_path, sha256
 from .monitoring import memory_usage, power_state
 from .qnn import package_version
@@ -85,15 +85,9 @@ def environment(*, include_git: bool = True) -> dict:
 
 def image_run(image: Image.Image, runtime: Runtime, save: bool = False) -> dict[str, float]:
     """Separate orchestration, ORT invocation, stitching, reconstruction and PNG encode."""
-    phases = {}
+    phases: dict[str, float] = {}
     total, cpu = perf_counter(), process_time()
-    started = perf_counter()
-    prepared = preprocess(image, runtime.spec)
-    phases["preprocessing_ms"] = (perf_counter() - started) * 1000
-    y, _ = infer_y(prepared, runtime, phases)
-    started = perf_counter()
-    output = postprocess(y, prepared)
-    phases["postprocessing_ms"] = (perf_counter() - started) * 1000
+    output, _ = enhance_image(image, runtime, timings=phases)
     if save:
         started = perf_counter()
         output.save(io.BytesIO(), format="PNG")
@@ -170,7 +164,9 @@ def performance_suite(
                         ]
                     )
                 )
-                prepared = preprocess(image, runtime.spec)
+                tile_count = ((size[0] + runtime.spec.core - 1) // runtime.spec.core) * (
+                    (size[1] + runtime.spec.height - 1) // runtime.spec.height
+                )
                 result = {
                     "model": identifier,
                     "model_sha256": sha256(path),
@@ -181,7 +177,7 @@ def performance_suite(
                     "tile_shape": runtime.input_shape,
                     "tile_core": runtime.spec.core,
                     "halo": runtime.spec.halo,
-                    "tile_count": prepared.tile_count,
+                    "tile_count": tile_count,
                     "iterations_per_trial": runs,
                     "warmups_per_trial": warmups,
                     "cold_session_startup_ms": cold_startup,
@@ -233,14 +229,18 @@ def quality_suite(directory: Path, models: list[str], devices: list[str]) -> dic
                         "Quality references must be opaque; flatten alpha explicitly."
                     )
                 reference = reference.convert("RGB")
-                if runtime.spec.scale == 2:
+                if runtime.spec.scale > 1:
+                    scale = runtime.spec.scale
                     width, height = reference.size
-                    reference = reference.crop((0, 0, width - width % 2, height - height % 2))
+                    reference = reference.crop(
+                        (0, 0, width - width % scale, height - height % scale)
+                    )
                     source = reference.resize(
-                        (reference.width // 2, reference.height // 2), Image.Resampling.BICUBIC
+                        (reference.width // scale, reference.height // scale),
+                        Image.Resampling.BICUBIC,
                     )
                     baseline = source.resize(reference.size, Image.Resampling.BICUBIC)
-                    degradation = {"type": "Pillow bicubic x2 downsample", "border": 2}
+                    degradation = {"type": f"Pillow bicubic x{scale} downsample", "border": scale}
                 else:
                     seed, sigma = 2026, 25.0
                     noise = np.random.default_rng(seed).normal(
@@ -257,8 +257,7 @@ def quality_suite(directory: Path, models: list[str], devices: list[str]) -> dic
                         "seed": seed,
                         "border": 0,
                     }
-                prepared = preprocess(source, runtime.spec)
-                result = postprocess(infer_y(prepared, runtime)[0], prepared)
+                result, _ = enhance_image(source, runtime)
                 border = degradation["border"]
                 metrics = quality_metrics(result, reference, border)
                 results.append(

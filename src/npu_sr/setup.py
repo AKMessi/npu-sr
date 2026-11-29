@@ -28,7 +28,9 @@ def prepare(
         raise SRException("Choose --ffmpeg or --download-ffmpeg, not both.")
     if download_ffmpeg and sys.platform != "win32":
         raise SRException("Install FFmpeg with your OS package manager on non-Windows systems.")
-    if not identifiers or any(model_spec(name).input_channels != 1 for name in identifiers):
+    if not identifiers or any(
+        model_spec(name).input_channels not in {1, 3} for name in identifiers
+    ):
         raise SRException("Setup requires at least one supported spatial model.")
     if device == "npu" and (problem := platform_problem()):
         raise SRException(problem)
