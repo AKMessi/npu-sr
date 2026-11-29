@@ -65,6 +65,13 @@ class VideoSettings:
     verify_full: bool = False
     include_audit_hashes: bool = True
     denoise_strength: float | None = None
+    bit_depth: int = 8
+    subtitles: str = "none"
+    keep_metadata: bool = False
+    auto_rotate: bool = False
+    preserve_sar: bool = False
+    allow_vfr: bool = False
+    hdr_to_sdr: bool = False
 
 
 PRESETS = {
@@ -159,6 +166,17 @@ def select_codecs(
 
     def _probe_one(kind: str) -> tuple[bool, dict]:
         mode = getattr(settings, kind)
+        if kind == "encode" and settings.bit_depth == 10:
+            if mode == "hardware":
+                raise SRException(
+                    "10-bit output requires --encode software with --codec hevc or av1 "
+                    "(Media Foundation hardware encoders are 8-bit only)."
+                )
+            return False, {
+                "method": "software",
+                "auto_fallback": mode == "auto",
+                "reason": "10-bit output requires software encoder",
+            }
         if mode == "software":
             return False, {"method": "software", "auto_fallback": False}
         try:
@@ -234,8 +252,20 @@ def process_video(
         raise SRException("Video output already exists. Use --overwrite deliberately.")
     if output.suffix.lower() not in {".mp4", ".mkv"}:
         raise SRException("Video output must be MP4 or MKV.")
-    if settings.audio not in {"copy", "none"}:
-        raise SRException("Audio mode must be copy or none.")
+    if settings.audio not in {"copy", "all", "none"}:
+        raise SRException("Audio mode must be copy, all, or none.")
+    if settings.subtitles not in {"none", "copy"}:
+        raise SRException("Subtitles mode must be copy or none.")
+    if settings.bit_depth not in {8, 10}:
+        raise SRException("Bit depth must be 8 or 10.")
+    if settings.bit_depth == 10:
+        if settings.codec == "h264":
+            raise SRException("10-bit output requires --codec hevc or av1.")
+        if settings.encode == "hardware":
+            raise SRException(
+                "10-bit output requires --encode software with --codec hevc or av1 "
+                "(Media Foundation hardware encoders are 8-bit only)."
+            )
     initialization = perf_counter()
     environment_start = {
         "timestamp": datetime.now(UTC).isoformat(),
@@ -243,7 +273,14 @@ def process_video(
         "scope": "power state at command start; full software/hardware environment recorded at end",
     }
     ffmpeg = tool_path(settings.ffmpeg)
-    info = probe(source, ffmpeg)
+    info = probe(
+        source,
+        ffmpeg,
+        auto_rotate=settings.auto_rotate,
+        preserve_sar=settings.preserve_sar,
+        allow_vfr=settings.allow_vfr,
+        hdr_to_sdr=settings.hdr_to_sdr,
+    )
     if settings.denoise_strength is not None:
         if settings.model != "realesr-general-x4v3":
             raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
@@ -266,13 +303,15 @@ def process_video(
     fast_plan = None
     derived_graph = None
     derived_key = None
+    apply_hdr_tonemap = settings.hdr_to_sdr and info.is_hdr
+    nv12_limited_range = True if apply_hdr_tonemap else (info.color_range != "pc")
     use_fast_nv12 = (
         settings.device in {"npu", "auto"}
         and frame_format == "nv12"
         and settings.neural_strength == 1.0
         and preview_spec.input_channels == 1
         and preview_spec.color_space == "luminance"
-        and info.color_range in {"unknown", "tv"}
+        and info.color_range in {"unknown", "tv", "pc"}
     )
     use_fast_rgb = (
         settings.device in {"npu", "auto"}
@@ -297,7 +336,7 @@ def process_video(
                 fast_plan.tile_width,
                 graph_cache_root,
                 io_dtype="uint8",
-                limited_range=use_fast_nv12,
+                limited_range=nv12_limited_range if use_fast_nv12 else False,
             )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
@@ -346,10 +385,19 @@ def process_video(
             settings.npu_performance,
         )
 
+    def _inspect_input() -> dict:
+        if settings.allow_vfr:
+            return {
+                "method": "VFR input normalized to constant framerate",
+                "count": info.frames,
+                "seconds": 0.0,
+                "full_decode": False,
+                "limitation": "Input normalized from VFR to CFR via FFmpeg -fps_mode cfr.",
+            }
+        return inspect_timeline(source, ffmpeg, info, settings.verify_full)
+
     with ThreadPoolExecutor(max_workers=3) as init_pool:
-        timeline_future = init_pool.submit(
-            inspect_timeline, source, ffmpeg, info, settings.verify_full
-        )
+        timeline_future = init_pool.submit(_inspect_input)
         codec_future = init_pool.submit(
             select_codecs, ffmpeg, source, info, settings, scale, output.suffix.lower()
         )
@@ -368,14 +416,19 @@ def process_video(
     if frame_format == "nv12":
         from .planar import FastNV12Enhancer, NV12Enhancer
 
+        enh_info = replace(info, color_range="tv") if apply_hdr_tonemap else info
         if runtime.backend == "npu" and runtime.io_dtype == "uint8" and fast_plan is not None:
-            planar = FastNV12Enhancer(info, runtime, fast_plan, ring_size=ring_slots)
+            planar = FastNV12Enhancer(
+                enh_info, runtime, fast_plan, ring_size=ring_slots, allow_full_range=True
+            )
         elif runtime.spec.input_channels in {2, 6}:
             from .temporal import TemporalNV12Enhancer
 
-            planar = TemporalNV12Enhancer(info, runtime, settings.neural_strength)
+            planar = TemporalNV12Enhancer(enh_info, runtime, settings.neural_strength)
         else:
-            planar = NV12Enhancer(info, runtime, settings.neural_strength)
+            planar = NV12Enhancer(
+                enh_info, runtime, settings.neural_strength, allow_full_range=True
+            )
     elif frame_format != "rgb24":
         raise SRException("Frame format must be rgb24 or nv12.")
     elif runtime.spec.input_channels not in {1, 3}:
@@ -506,9 +559,25 @@ def process_video(
     watcher = threading.Thread(target=watchdog, daemon=True)
     started, cpu_started = perf_counter(), process_time()
     try:
-        decoder = PipeProcess(
-            ffmpeg, decode_args(source, hardware_decode, pixel_format=settings.frame_format)
-        )
+        dec_kwargs: dict = {"pixel_format": frame_format}
+        if settings.auto_rotate and info.rotation:
+            dec_kwargs["rotation"] = info.rotation
+        if settings.allow_vfr:
+            dec_kwargs["vfr_fps"] = info.fps
+        if apply_hdr_tonemap:
+            dec_kwargs["hdr_to_sdr"] = True
+        decoder = PipeProcess(ffmpeg, decode_args(source, hardware_decode, **dec_kwargs))
+        enc_kwargs: dict = {}
+        if settings.bit_depth != 8:
+            enc_kwargs["bit_depth"] = settings.bit_depth
+        if settings.subtitles != "none":
+            enc_kwargs["subtitles"] = settings.subtitles
+        if settings.keep_metadata:
+            enc_kwargs["keep_metadata"] = True
+        if settings.preserve_sar:
+            enc_kwargs["preserve_sar"] = True
+        if apply_hdr_tonemap:
+            enc_kwargs["hdr_to_sdr"] = True
         encoder = PipeProcess(
             ffmpeg,
             encode_args(
@@ -523,6 +592,7 @@ def process_video(
                 settings.quality,
                 frame_format,
                 software_av1,
+                **enc_kwargs,
             ),
             input_pipe=True,
         )
@@ -567,10 +637,13 @@ def process_video(
             raise SRException("Temporal state/frame accounting mismatch.")
         if neural_runs != completed * tile_count:
             raise SRException("Neural tile-call count does not match every decoded frame.")
-        if completed != source_frames or (info.frames is not None and completed != info.frames):
-            raise SRException("Decoded frame count does not match input metadata.")
-        if abs(completed / float(info.fps) - info.duration) > max(0.1, 2 / float(info.fps)):
-            raise SRException("Decoded frames do not match input duration; VFR or damaged input.")
+        if not settings.allow_vfr:
+            if completed != source_frames or (info.frames is not None and completed != info.frames):
+                raise SRException("Decoded frame count does not match input metadata.")
+            if abs(completed / float(info.fps) - info.duration) > max(0.1, 2 / float(info.fps)):
+                raise SRException(
+                    "Decoded frames do not match input duration; VFR or damaged input."
+                )
         if hardware_decode:
             codec_evidence["decode"] = decode_evidence(decoder.evidence_log, True)
         if hardware_encode:
@@ -580,7 +653,7 @@ def process_video(
         # Count the final encoded frames: passthrough must not skip or duplicate frames.
         validation_started = perf_counter()
         try:
-            actual = probe(temporary, ffmpeg)
+            actual = probe(temporary, ffmpeg, preserve_sar=settings.preserve_sar)
             output_validation = inspect_timeline(temporary, ffmpeg, actual, settings.verify_full)
             encoded_frames = output_validation["count"]
         except SRException as exc:
@@ -598,12 +671,28 @@ def process_video(
             raise SRException(
                 "Encoded video failed frame-count, framerate or resolution validation."
             )
+        if settings.bit_depth == 10 and actual.pix_fmt != "yuv420p10le":
+            raise SRException(
+                f"Expected 10-bit yuv420p10le output, got {actual.pix_fmt}; no output published."
+            )
         if abs(actual.duration - completed / float(info.fps)) > max(0.1, 2 / float(info.fps)):
             raise SRException("Encoded video duration does not match processed frames.")
-        if settings.audio == "copy" and info.audio and not actual.audio:
+        if settings.audio in {"copy", "all"} and info.audio and not actual.audio:
             raise SRException("Audio stream did not survive encoding.")
+        if (
+            settings.audio == "all"
+            and info.audio_streams > 1
+            and actual.audio_streams != info.audio_streams
+        ):
+            raise SRException("Not all audio streams survived encoding.")
+        if (
+            settings.subtitles == "copy"
+            and info.subtitle_streams > 0
+            and actual.subtitle_streams != info.subtitle_streams
+        ):
+            raise SRException("Subtitle streams did not survive encoding.")
         audio_validation = None
-        if settings.audio == "copy" and info.audio:
+        if settings.audio in {"copy", "all"} and info.audio:
             if (
                 actual.audio_codec != info.audio_codec
                 or actual.audio_channels != info.audio_channels
@@ -669,7 +758,14 @@ def process_video(
             ),
             "npu_performance_requested": settings.npu_performance,
             "software_quality_crf": settings.quality if not hardware_encode else None,
+            "bit_depth": settings.bit_depth,
             "audio": settings.audio,
+            "subtitles": settings.subtitles,
+            "keep_metadata": settings.keep_metadata,
+            "auto_rotate": settings.auto_rotate,
+            "preserve_sar": settings.preserve_sar,
+            "allow_vfr": settings.allow_vfr,
+            "hdr_to_sdr": settings.hdr_to_sdr,
             "audio_validation": audio_validation,
             "input": info.public(),
             "output": actual.public(),

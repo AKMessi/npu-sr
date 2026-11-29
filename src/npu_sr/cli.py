@@ -117,7 +117,34 @@ def parser() -> argparse.ArgumentParser:
     video.add_argument("--decode", choices=["auto", "hardware", "software"])
     video.add_argument("--encode", choices=["auto", "hardware", "software"])
     video.add_argument("--codec", choices=["h264", "hevc", "av1"])
-    video.add_argument("--audio", choices=["copy", "none"], default="copy")
+    video.add_argument("--bit-depth", type=int, choices=[8, 10], default=8)
+    video.add_argument("--audio", choices=["copy", "all", "none"], default="copy")
+    video.add_argument("--subtitles", choices=["none", "copy"], default="none")
+    video.add_argument(
+        "--keep-metadata",
+        action="store_true",
+        help="Copy source container metadata and chapter markers",
+    )
+    video.add_argument(
+        "--auto-rotate",
+        action="store_true",
+        help="Apply display rotation metadata (90/180/270 deg) cleanly to upright pixels",
+    )
+    video.add_argument(
+        "--preserve-sar",
+        action="store_true",
+        help="Allow non-square sample aspect ratio and preserve SAR tag on output",
+    )
+    video.add_argument(
+        "--allow-vfr",
+        action="store_true",
+        help="Normalize variable-framerate input to constant framerate instead of failing",
+    )
+    video.add_argument(
+        "--hdr-to-sdr",
+        action="store_true",
+        help="Tone-map HDR10/HLG input (Hable -> BT.709 SDR) before neural enhancement",
+    )
     video.add_argument("--bitrate", default="8M", help="Hardware encoder target rate")
     video.add_argument(
         "--quality", type=int, default=20, help="Software CRF, 0–51 (lower is better)"

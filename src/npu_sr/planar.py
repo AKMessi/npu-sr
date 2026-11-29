@@ -66,14 +66,24 @@ class NV12Enhancer:
     explicitly full-range sources require the RGB path.
     """
 
-    def __init__(self, info: VideoInfo, runtime: Runtime, strength: float = 1.0):
+    def __init__(
+        self,
+        info: VideoInfo,
+        runtime: Runtime,
+        strength: float = 1.0,
+        *,
+        allow_full_range: bool = False,
+    ):
         if not 0 < strength <= 1:
             raise SRException("Neural strength must be greater than zero and at most one.")
-        if info.color_range not in {"unknown", "tv"}:
+        if info.color_range not in {"unknown", "tv"} and not (
+            allow_full_range and info.color_range == "pc"
+        ):
             raise SRException(
                 "NV12 enhancement requires limited-range SDR; use --frame-format rgb24."
             )
         self.info, self.runtime = info, runtime
+        self.full_range = info.color_range == "pc"
         self.strength = strength
         self.cubic = Cubic2x(info.width, info.height) if strength < 1 else None
         spec = runtime.spec
@@ -102,9 +112,12 @@ class NV12Enhancer:
         uv = pixels[count:].reshape(info.height // 2, info.width // 2, 2)
         padded, halo = self.input.padded_y, spec.halo
         core = padded[halo : halo + info.height, halo : halo + info.width]
-        np.subtract(source_y, 16, out=core, dtype=np.float32)
-        core *= 1 / 219
-        np.clip(core, 0, 1, out=core)
+        if self.full_range:
+            np.multiply(source_y, 1 / 255, out=core, dtype=np.float32)
+        else:
+            np.subtract(source_y, 16, out=core, dtype=np.float32)
+            core *= 1 / 219
+            np.clip(core, 0, 1, out=core)
         rows = padded[halo : halo + info.height]
         rows[:, :halo] = core[:, :1]
         rows[:, halo + info.width :] = core[:, -1:]
@@ -130,9 +143,13 @@ class NV12Enhancer:
             self.y += baseline
         timings["fusion_and_finite_check_ms"] = (perf_counter() - started) * 1000
         phase = perf_counter()
-        self.y *= 219
-        self.y += 16
-        np.clip(self.y, 16, 235, out=self.y)
+        if self.full_range:
+            self.y *= 255
+            np.clip(self.y, 0, 255, out=self.y)
+        else:
+            self.y *= 219
+            self.y += 16
+            np.clip(self.y, 16, 235, out=self.y)
         np.rint(self.y, out=self.y)
         self.output[: count * 4] = self.y.ravel()
         timings["luminance_quantization_ms"] = (perf_counter() - phase) * 1000
@@ -174,9 +191,17 @@ class FastNV12Enhancer:
     """
 
     def __init__(
-        self, info: VideoInfo, runtime: Runtime, plan: TilePlan, *, ring_size: int | None = None
+        self,
+        info: VideoInfo,
+        runtime: Runtime,
+        plan: TilePlan,
+        *,
+        ring_size: int | None = None,
+        allow_full_range: bool = False,
     ) -> None:
-        if info.color_range not in {"unknown", "tv"}:
+        if info.color_range not in {"unknown", "tv"} and not (
+            allow_full_range and info.color_range == "pc"
+        ):
             raise SRException(
                 "NV12 enhancement requires limited-range SDR; use --frame-format rgb24."
             )
