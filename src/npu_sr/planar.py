@@ -1,11 +1,13 @@
 """Reusable limited-range NV12 buffers: enhance native Y and resize native chroma."""
 
+from concurrent.futures import ThreadPoolExecutor
 from time import perf_counter
 
 import numpy as np
 from PIL import Image
 
 from .errors import SRException
+from .fast_graph import TilePlan
 from .ffmpeg import VideoInfo
 from .image import LuminanceInput, infer_y
 from .runtime import Runtime
@@ -147,3 +149,163 @@ class NV12Enhancer:
         timings["output_copy_ms"] = (perf_counter() - phase) * 1000
         timings["postprocessing_ms"] = (perf_counter() - started) * 1000
         return result, timings
+
+    def close(self) -> None:
+        """Release any background worker resources (no-op for single-thread enhancer)."""
+
+
+def _resize_chroma_plane(plane: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Resize one 8-bit chroma plane on a CPU worker thread without cache-line false sharing."""
+    resized = Image.fromarray(np.ascontiguousarray(plane)).resize(
+        (width, height), Image.Resampling.BICUBIC
+    )
+    return np.asarray(resized, dtype=np.uint8)
+
+
+class FastNV12Enhancer:
+    """Zero-copy NHWC uint8-I/O NV12 enhancer overlapping Hexagon NPU Y-SR with CPU UV bicubic.
+
+    - Eliminates CPU luminance float normalization, tiling/stitching (for full-frame),
+      redundant isfinite scans, float->uint8 quantization, and output tobytes() copies.
+    - Runs 2-thread Oryon CPU BICUBIC U/V upscaling concurrently while the Hexagon NPU
+      executes native uint8->uint8 NHWC inference via pre-bound ORT IoBinding.
+    - Supports both single-call full-frame execution and adaptive large-tile NHWC execution
+      for very high resolution inputs (e.g. 4K->8K) or heavy models.
+    """
+
+    def __init__(self, info: VideoInfo, runtime: Runtime, plan: TilePlan) -> None:
+        if info.color_range not in {"unknown", "tv"}:
+            raise SRException(
+                "NV12 enhancement requires limited-range SDR; use --frame-format rgb24."
+            )
+        if runtime.io_dtype != "uint8" or runtime.layout != "nhwc":
+            raise SRException("FastNV12Enhancer requires an NHWC uint8-I/O runtime.")
+        self.info = info
+        self.runtime = runtime
+        self.plan = plan
+        self.scale = runtime.spec.scale
+        self.in_y_bytes = info.width * info.height
+        self.out_width = info.width * self.scale
+        self.out_height = info.height * self.scale
+        self.out_y_bytes = self.out_width * self.out_height
+        self.out_uv_width = self.out_width // 2
+        self.out_uv_height = self.out_height // 2
+        self.out_uv_bytes = self.out_uv_width * self.out_uv_height * 2
+        self.expected_in_bytes = info.bytes_for("nv12")
+        self._uv_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="npu-sr-uv")
+
+        # Pre-allocate tiled scratch buffers only when tiling is required.
+        if not plan.full_frame:
+            pad_h = info.height + (-info.height % plan.core_height) + 2 * plan.halo
+            pad_w = info.width + (-info.width % plan.core_width) + 2 * plan.halo
+            self._padded_y = np.empty((pad_h, pad_w), dtype=np.uint8)
+            self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 1), dtype=np.uint8)
+            self._tile_out = np.empty(
+                (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 1),
+                dtype=np.uint8,
+            )
+        else:
+            self._padded_y = None
+            self._tile_in = None
+            self._tile_out = None
+
+    def process(self, raw: bytes | bytearray) -> tuple[bytearray, dict[str, float]]:
+        info = self.info
+        if len(raw) != self.expected_in_bytes:
+            raise SRException("Invalid NV12 frame byte count.")
+
+        started = perf_counter()
+        pixels = np.frombuffer(raw, np.uint8)
+        uv_in = pixels[self.in_y_bytes :].reshape(info.height // 2, info.width // 2, 2)
+        out_buf = bytearray(self.out_y_bytes + self.out_uv_bytes)
+
+        # Launch U and V bicubic upscaling concurrently on two Oryon cores BEFORE invoking NPU.
+        fut_u = self._uv_pool.submit(
+            _resize_chroma_plane, uv_in[:, :, 0], self.out_uv_width, self.out_uv_height
+        )
+        fut_v = self._uv_pool.submit(
+            _resize_chroma_plane, uv_in[:, :, 1], self.out_uv_width, self.out_uv_height
+        )
+
+        y_out = np.frombuffer(out_buf, np.uint8, self.out_y_bytes).reshape(
+            1, self.out_height, self.out_width, 1
+        )
+        pre_ms = (perf_counter() - started) * 1000
+
+        if self.plan.full_frame:
+            y_in = np.frombuffer(raw, np.uint8, self.in_y_bytes).reshape(
+                1, info.height, info.width, 1
+            )
+            t_inf = perf_counter()
+            self.runtime.run_into(y_in, y_out)
+            inf_ms = (perf_counter() - t_inf) * 1000
+            extract_ms, stitch_ms = 0.0, 0.0
+        else:
+            assert self._padded_y is not None
+            assert self._tile_in is not None
+            assert self._tile_out is not None
+            source_y = pixels[: self.in_y_bytes].reshape(info.height, info.width)
+            halo = self.plan.halo
+            padded = self._padded_y
+            core = padded[halo : halo + info.height, halo : halo + info.width]
+            core[:] = source_y
+            rows = padded[halo : halo + info.height]
+            rows[:, :halo] = core[:, :1]
+            rows[:, halo + info.width :] = core[:, -1:]
+            padded[:halo] = padded[halo]
+            padded[halo + info.height :] = padded[halo + info.height - 1]
+            pre_ms = (perf_counter() - started) * 1000
+
+            extract_s = 0.0
+            inf_s = 0.0
+            stitch_s = 0.0
+            scale = self.scale
+            th, tw = self.plan.tile_height, self.plan.tile_width
+            ch, cw = self.plan.core_height, self.plan.core_width
+            border = halo * scale
+            y_out_2d = y_out[0, :, :, 0]
+            for top in range(0, info.height, ch):
+                for left in range(0, info.width, cw):
+                    t0 = perf_counter()
+                    self._tile_in[0, :, :, 0] = padded[top : top + th, left : left + tw]
+                    extract_s += perf_counter() - t0
+                    t0 = perf_counter()
+                    self.runtime.run_into(self._tile_in, self._tile_out)
+                    inf_s += perf_counter() - t0
+                    t0 = perf_counter()
+                    kept_h = min(ch, info.height - top) * scale
+                    kept_w = min(cw, info.width - left) * scale
+                    y_out_2d[
+                        top * scale : top * scale + kept_h,
+                        left * scale : left * scale + kept_w,
+                    ] = self._tile_out[0, border : border + kept_h, border : border + kept_w, 0]
+                    stitch_s += perf_counter() - t0
+            extract_ms = extract_s * 1000
+            inf_ms = inf_s * 1000
+            stitch_ms = stitch_s * 1000
+
+        t_post = perf_counter()
+        u_hr = fut_u.result()
+        v_hr = fut_v.result()
+        uv_out = np.frombuffer(
+            out_buf, np.uint8, self.out_uv_bytes, offset=self.out_y_bytes
+        ).reshape(self.out_uv_height, self.out_uv_width, 2)
+        uv_out[:, :, 0] = u_hr
+        uv_out[:, :, 1] = v_hr
+        chroma_wait_ms = (perf_counter() - t_post) * 1000
+
+        timings = {
+            "preprocessing_ms": pre_ms,
+            "tile_extraction_ms": extract_ms,
+            "inference_ms": inf_ms,
+            "stitching_ms": stitch_ms,
+            "fusion_and_finite_check_ms": 0.0,
+            "luminance_quantization_ms": 0.0,
+            "chroma_scaling_ms": chroma_wait_ms,
+            "output_copy_ms": 0.0,
+            "postprocessing_ms": chroma_wait_ms,
+        }
+        return out_buf, timings
+
+    def close(self) -> None:
+        self._uv_pool.shutdown(wait=True)

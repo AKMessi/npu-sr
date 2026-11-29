@@ -196,9 +196,40 @@ def process_video(
     ffmpeg = tool_path(settings.ffmpeg)
     info = probe(source, ffmpeg)
     model_file = resolve_model(settings.model)
-    preview_spec = manifest_spec(validate_model(model_file))
+    preview_manifest = validate_model(model_file)
+    preview_spec = manifest_spec(preview_manifest)
     if preview_spec.task != "upscale" or preview_spec.scale != 2:
         raise SRException("Video requires a 2x super-resolution model.")
+
+    # Decide if we can activate the zero-copy NHWC uint8-I/O QNN HTP fast path.
+    fast_plan = None
+    derived_graph = None
+    derived_key = None
+    use_fast_nv12 = (
+        settings.device in {"npu", "auto"}
+        and settings.frame_format == "nv12"
+        and settings.neural_strength == 1.0
+        and preview_spec.input_channels == 1
+        and info.color_range in {"unknown", "tv"}
+    )
+    if use_fast_nv12:
+        from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
+
+        if can_specialize_nhwc(model_file):
+            fast_plan = plan_nhwc_geometry(info.width, info.height, preview_spec)
+            graph_cache_root = settings.cache_dir or (
+                Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
+            )
+            derived_graph, derived_key = build_nhwc_onnx(
+                model_file,
+                preview_manifest["sha256"],
+                preview_spec,
+                fast_plan.tile_height,
+                fast_plan.tile_width,
+                graph_cache_root,
+                io_dtype="uint8",
+                limited_range=True,
+            )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
     # query with NPU/ORT session initialization on the main thread (COM/WinRT safe).
@@ -209,6 +240,42 @@ def process_video(
             .splitlines()[0]
         )
 
+    def _init_runtime() -> Runtime:
+        if derived_graph is not None and fast_plan is not None:
+            scale = preview_spec.scale
+            in_shape = [1, fast_plan.tile_height, fast_plan.tile_width, 1]
+            out_shape = [1, fast_plan.tile_height * scale, fast_plan.tile_width * scale, 1]
+            rt = Runtime(
+                model_file,
+                settings.device,
+                settings.verbose,
+                settings.cache_dir,
+                settings.npu_performance,
+                override_graph=derived_graph,
+                input_shape=in_shape,
+                output_shape=out_shape,
+                io_dtype="uint8",
+                layout="nhwc",
+                graph_key=derived_key,
+            )
+            if rt.backend == "npu":
+                return rt
+            # Auto fell back to CPU: rebuild standard CPU runtime on original float32 graph.
+            return Runtime(
+                model_file,
+                "cpu",
+                settings.verbose,
+                settings.cache_dir,
+                settings.npu_performance,
+            )
+        return Runtime(
+            model_file,
+            settings.device,
+            settings.verbose,
+            settings.cache_dir,
+            settings.npu_performance,
+        )
+
     with ThreadPoolExecutor(max_workers=3) as init_pool:
         timeline_future = init_pool.submit(
             inspect_timeline, source, ffmpeg, info, settings.verify_full
@@ -217,13 +284,7 @@ def process_video(
             select_codecs, ffmpeg, source, info, settings, preview_spec.scale, output.suffix.lower()
         )
         version_future = init_pool.submit(_ffmpeg_version)
-        runtime = Runtime(
-            model_file,
-            settings.device,
-            settings.verbose,
-            settings.cache_dir,
-            settings.npu_performance,
-        )
+        runtime = _init_runtime()
         input_validation = timeline_future.result()
         hardware_decode, hardware_encode, codec_evidence = codec_future.result()
         version = version_future.result()
@@ -233,9 +294,11 @@ def process_video(
         raise SRException("Video requires a 2x super-resolution model.")
     planar = None
     if settings.frame_format == "nv12":
-        from .planar import NV12Enhancer
+        from .planar import FastNV12Enhancer, NV12Enhancer
 
-        if runtime.spec.input_channels in {2, 6}:
+        if runtime.backend == "npu" and runtime.io_dtype == "uint8" and fast_plan is not None:
+            planar = FastNV12Enhancer(info, runtime, fast_plan)
+        elif runtime.spec.input_channels in {2, 6}:
             from .temporal import TemporalNV12Enhancer
 
             planar = TemporalNV12Enhancer(info, runtime, settings.neural_strength)
@@ -251,8 +314,10 @@ def process_video(
     if not hardware_encode and settings.codec == "av1":
         software_av1 = software_av1_encoder(ffmpeg)
         codec_evidence["encode"]["encoder"] = software_av1
+    warmup_fill = 128 if runtime.io_dtype == "uint8" else 0.5
+    warmup_tensor = np.full(runtime.input_shape, warmup_fill, runtime.np_dtype)
     for _ in range(3):
-        runtime.run(np.full(runtime.input_shape, 0.5, np.float32))
+        runtime.run(warmup_tensor)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(f".{output.stem}-{uuid.uuid4().hex}.partial{output.suffix}")
     startup_ms = (perf_counter() - initialization) * 1000
@@ -397,11 +462,18 @@ def process_video(
             raise SRException("Video pipeline stalled for more than 60 seconds.")
         if not completed:
             raise SRException("Input video produced no frames.")
-        tile_count = (
-            (info.width + runtime.spec.core - 1)
-            // runtime.spec.core
-            * ((info.height + runtime.spec.height - 1) // runtime.spec.height)
-        )
+        if fast_plan is not None and runtime.backend == "npu" and runtime.io_dtype == "uint8":
+            tile_count = fast_plan.tile_count
+            report_tile_core = [fast_plan.core_width, fast_plan.core_height]
+            report_tile_halo = fast_plan.halo
+        else:
+            tile_count = (
+                (info.width + runtime.spec.core - 1)
+                // runtime.spec.core
+                * ((info.height + runtime.spec.height - 1) // runtime.spec.height)
+            )
+            report_tile_core = [runtime.spec.core, runtime.spec.height]
+            report_tile_halo = runtime.spec.halo
         neural_runs = runtime.run_calls - 3  # Successful calls, excluding explicit warmups.
         temporal_state = (
             planar.evidence() if runtime.spec.input_channels in {2, 6} and planar else None
@@ -490,8 +562,10 @@ def process_video(
             "model": runtime.manifest["name"],
             "model_sha256": runtime.manifest["sha256"],
             "model_precision": runtime.spec.precision,
-            "tile_core": [runtime.spec.core, runtime.spec.height],
-            "tile_halo": runtime.spec.halo,
+            "runtime_layout": runtime.layout,
+            "runtime_io_dtype": runtime.io_dtype,
+            "tile_core": report_tile_core,
+            "tile_halo": report_tile_halo,
             "tile_count_per_frame": tile_count,
             "neural_tile_runs": neural_runs,
             "backend": runtime.backend,
@@ -560,6 +634,8 @@ def process_video(
         raise SRException(f"Video pipe failed: {exc}\n{tail}") from exc
     finally:
         done.set()
+        if planar is not None:
+            planar.close()
         for child in (decoder, encoder):
             if child:
                 child.close()

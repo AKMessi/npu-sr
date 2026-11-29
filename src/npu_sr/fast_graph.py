@@ -1,0 +1,239 @@
+"""Resolution-adaptive NHWC & native uint8-I/O ONNX graph specialization for QNN HTP."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import onnx
+from onnx import TensorProto, helper, numpy_helper
+
+from .model import ModelSpec
+
+_UNSAFE_RESIZE_OPS = {"Reshape", "Slice", "ConstantOfShape", "Expand"}
+_LIGHTWEIGHT_MAX_PIXELS = 1920 * 1080  # Full-frame up to 1080p->4K on Hexagon HTP
+_HEAVY_MAX_PIXELS = 960 * 540  # Tile large inputs for deep (>10 layer) models
+
+
+@dataclass(frozen=True)
+class TilePlan:
+    """Spatial tiling contract for NHWC execution (full-frame when tile_count == 1)."""
+
+    full_frame: bool
+    tile_height: int
+    tile_width: int
+    core_height: int
+    core_width: int
+    halo: int
+    tile_count: int
+
+
+def plan_nhwc_geometry(width: int, height: int, spec: ModelSpec) -> TilePlan:
+    """Choose full-frame NHWC when VTCM-efficient, else clean large NHWC tiles."""
+    if width <= 0 or height <= 0:
+        raise ValueError("Dimensions must be positive")
+    max_pixels = _HEAVY_MAX_PIXELS if spec.halo >= 12 else _LIGHTWEIGHT_MAX_PIXELS
+    if width * height <= max_pixels:
+        return TilePlan(
+            full_frame=True,
+            tile_height=height,
+            tile_width=width,
+            core_height=height,
+            core_width=width,
+            halo=0,
+            tile_count=1,
+        )
+    # Choose tile cores that divide cleanly or stay near 512x512 / 640x540 to minimize padding.
+    target = 512 if spec.halo >= 12 else 640
+    cols = max(1, (width + target - 1) // target)
+    rows = max(1, (height + target - 1) // target)
+    core_w = ((width + cols - 1) // cols + 1) & ~1
+    core_h = ((height + rows - 1) // rows + 1) & ~1
+    halo = spec.halo
+    tile_count = ((width + core_w - 1) // core_w) * ((height + core_h - 1) // core_h)
+    return TilePlan(
+        full_frame=False,
+        tile_height=core_h + 2 * halo,
+        tile_width=core_w + 2 * halo,
+        core_height=core_h,
+        core_width=core_w,
+        halo=halo,
+        tile_count=tile_count,
+    )
+
+
+def can_specialize_nhwc(source_onnx: Path) -> bool:
+    """Verify a static NCHW float32 ONNX graph contains only spatially agnostic ops."""
+    model = onnx.load(source_onnx, load_external_data=False)
+    if len(model.graph.input) != 1 or len(model.graph.output) != 1:
+        return False
+    in_info = model.graph.input[0]
+    out_info = model.graph.output[0]
+    if (
+        in_info.type.tensor_type.elem_type != TensorProto.FLOAT
+        or out_info.type.tensor_type.elem_type != TensorProto.FLOAT
+    ):
+        return False
+    if len(in_info.type.tensor_type.shape.dim) != 4:
+        return False
+    return not any(node.op_type in _UNSAFE_RESIZE_OPS for node in model.graph.node)
+
+
+def derived_graph_key(
+    source_sha256: str,
+    tile_height: int,
+    tile_width: int,
+    *,
+    io_dtype: str,
+    limited_range: bool,
+    channels: int,
+    scale: int,
+) -> str:
+    payload = (
+        f"nhwc-v1:{source_sha256}:{tile_height}x{tile_width}x{channels}"
+        f":scale={scale}:io={io_dtype}:limited={int(limited_range)}"
+    )
+    return hashlib.sha256(payload.encode("ascii")).hexdigest()
+
+
+def build_nhwc_onnx(
+    source_onnx: Path,
+    source_sha256: str,
+    spec: ModelSpec,
+    tile_height: int,
+    tile_width: int,
+    cache_dir: Path,
+    *,
+    io_dtype: str = "uint8",
+    limited_range: bool = True,
+) -> tuple[Path, str]:
+    """Derive and atomically cache an NHWC (optionally native uint8-I/O) ONNX graph.
+
+    Preserves exact model weights and adds boundary DequantizeLinear/Clip/Transpose/
+    QuantizeLinear nodes so QNN HTP executes in native NHWC without CPU float copies.
+    """
+    if io_dtype not in {"uint8", "float32"}:
+        raise ValueError(f"Unsupported io_dtype: {io_dtype}")
+    channels = spec.input_channels
+    out_channels = 3 if spec.color_space == "rgb" else 1
+    key = derived_graph_key(
+        source_sha256,
+        tile_height,
+        tile_width,
+        io_dtype=io_dtype,
+        limited_range=limited_range,
+        channels=channels,
+        scale=spec.scale,
+    )
+    target_dir = cache_dir / "derived"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{key}.onnx"
+    if target.is_file():
+        return target, key
+
+    base = onnx.load(source_onnx)
+    orig_in = base.graph.input[0].name
+    orig_out = base.graph.output[0].name
+    inner_in = "__npusr_inner_in_nchw"
+    inner_out = "__npusr_inner_out_nchw"
+
+    # Rewrite references to original graph input/output names inside the core graph.
+    core_nodes = []
+    for node in base.graph.node:
+        cloned = onnx.NodeProto()
+        cloned.CopyFrom(node)
+        for i, name in enumerate(cloned.input):
+            if name == orig_in:
+                cloned.input[i] = inner_in
+        for i, name in enumerate(cloned.output):
+            if name == orig_out:
+                cloned.output[i] = inner_out
+        core_nodes.append(cloned)
+
+    initializers = list(base.graph.initializer)
+    pre_nodes = []
+    post_nodes = []
+
+    if io_dtype == "uint8":
+        scale_val = np.float32(1.0 / 219.0) if limited_range else np.float32(1.0 / 255.0)
+        zp_val = np.uint8(16) if limited_range else np.uint8(0)
+        initializers.extend(
+            [
+                numpy_helper.from_array(np.array(scale_val, np.float32), "__npusr_io_scale"),
+                numpy_helper.from_array(np.array(zp_val, np.uint8), "__npusr_io_zp"),
+                numpy_helper.from_array(np.array(0.0, np.float32), "__npusr_clip_min"),
+                numpy_helper.from_array(np.array(1.0, np.float32), "__npusr_clip_max"),
+            ]
+        )
+        pre_nodes.append(
+            helper.make_node(
+                "DequantizeLinear",
+                [orig_in, "__npusr_io_scale", "__npusr_io_zp"],
+                ["__npusr_in_dq"],
+            )
+        )
+        if limited_range:
+            # Clamp out-of-range broadcast luma (<16 or >235) identically to CPU NV12 path.
+            pre_nodes.append(
+                helper.make_node(
+                    "Clip",
+                    ["__npusr_in_dq", "__npusr_clip_min", "__npusr_clip_max"],
+                    ["__npusr_in_clamped"],
+                )
+            )
+            trans_in = "__npusr_in_clamped"
+        else:
+            trans_in = "__npusr_in_dq"
+        pre_nodes.append(helper.make_node("Transpose", [trans_in], [inner_in], perm=[0, 3, 1, 2]))
+        post_nodes.append(
+            helper.make_node(
+                "Clip",
+                [inner_out, "__npusr_clip_min", "__npusr_clip_max"],
+                ["__npusr_out_clamped"],
+            )
+        )
+        post_nodes.append(
+            helper.make_node(
+                "Transpose", ["__npusr_out_clamped"], ["__npusr_out_nhwc"], perm=[0, 2, 3, 1]
+            )
+        )
+        post_nodes.append(
+            helper.make_node(
+                "QuantizeLinear",
+                ["__npusr_out_nhwc", "__npusr_io_scale", "__npusr_io_zp"],
+                [orig_out],
+            )
+        )
+        tensor_proto = TensorProto.UINT8
+    else:
+        pre_nodes.append(helper.make_node("Transpose", [orig_in], [inner_in], perm=[0, 3, 1, 2]))
+        post_nodes.append(helper.make_node("Transpose", [inner_out], [orig_out], perm=[0, 2, 3, 1]))
+        tensor_proto = TensorProto.FLOAT
+
+    in_shape = [1, tile_height, tile_width, channels]
+    out_shape = [1, tile_height * spec.scale, tile_width * spec.scale, out_channels]
+    graph = helper.make_graph(
+        [*pre_nodes, *core_nodes, *post_nodes],
+        f"{spec.identifier}_nhwc_{tile_height}x{tile_width}",
+        [helper.make_tensor_value_info(orig_in, tensor_proto, in_shape)],
+        [helper.make_tensor_value_info(orig_out, tensor_proto, out_shape)],
+        initializers,
+    )
+    model = helper.make_model(
+        graph,
+        opset_imports=[helper.make_opsetid("", max(13, spec.opset))],
+        producer_name="npu-sr",
+    )
+    model.ir_version = max(8, base.ir_version)
+    onnx.checker.check_model(model)
+    tmp = target.with_name(f".{key}.{uuid.uuid4().hex}.tmp.onnx")
+    try:
+        onnx.save(model, tmp)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return target, key

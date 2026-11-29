@@ -26,6 +26,7 @@ class ContextCache:
         ort_version: str,
         qnn_version: str,
         performance_mode: str = "default",
+        extra_signature: dict | None = None,
     ):
         self.signature = {
             "model_sha256": model_hash,
@@ -34,10 +35,12 @@ class ContextCache:
             "hardware": device_signature(),
             "backend": "htp",
             "precision": "fp16",
-            "cache_schema": 1,
+            "cache_schema": 2,
         }
         if performance_mode != "default":
             self.signature["htp_performance_mode"] = performance_mode
+        if extra_signature:
+            self.signature.update(extra_signature)
         key = hashlib.sha256(json.dumps(self.signature, sort_keys=True).encode()).hexdigest()
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / f"{key}.onnx"

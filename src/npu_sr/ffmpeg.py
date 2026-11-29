@@ -340,7 +340,7 @@ def encode_args(
         "-loglevel",
         "verbose",
         "-thread_queue_size",
-        "2",
+        "8",
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -542,8 +542,8 @@ class PipeProcess:
                 stream.close()
 
 
-def read_frame(stream: BinaryIO, size: int) -> bytes | None:
-    """Read exactly one frame even when a pipe returns partial chunks."""
+def read_frame(stream: BinaryIO, size: int) -> bytearray | None:
+    """Read exactly one frame even when a pipe returns partial chunks (zero extra copy)."""
     buffer = bytearray(size)
     view = memoryview(buffer)
     offset = 0
@@ -554,7 +554,7 @@ def read_frame(stream: BinaryIO, size: int) -> bytes | None:
                 raise SRException("FFmpeg returned a truncated raw frame.")
             return None
         offset += count
-    return bytes(buffer)
+    return buffer
 
 
 def write_frame(stream: BinaryIO, data: bytes) -> None:
