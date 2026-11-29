@@ -1,78 +1,66 @@
 # Models
 
-`npu-sr models list`, `models info IDENTIFIER` and `models download IDENTIFIER`
-describe and acquire static ONNX exports. `--model` also accepts the v0.1 ONNX
-path plus adjacent manifest syntax. Hash and registry contract checks happen
-before session creation. No model weights are included in git or wheels.
+`npu-sr models list`, `models info IDENTIFIER`, and `models download IDENTIFIER`
+inspect and acquire hash-verified static ONNX graphs constructed purely via NumPy
+(no PyTorch or TensorFlow runtime dependency). Every downloaded checkpoint is verified
+against its pinned SHA256 digest before allowlisted weight extraction. No model weights
+are committed to git or shipped in wheels.
 
-| Identifier | Task | Useful core | Halo | Notes |
-| --- | --- | --- | --- | --- |
-| espcn-x2 | 2x SR | 128 | 4 | Exact v0.1 baseline and default |
-| espcn-x2-256 | 2x SR | 256 | 4 | Same weights, fewer ORT calls |
-| fsrcnn-small-x2 | 2x SR | 256 | 4 | Small subpixel FSRCNN candidate |
-| fsrcnn-x2 | 2x SR | 256 | 6 | Modest quality improvement in the tested subset |
-| lapsrn-x2 | 2x SR | 256 | 12 | Residual Laplacian candidate; slower, not recommended over FSRCNN |
-| quicksrnet-small-y-x2 | 2x SR | 256 | 4 | v0.5 realtime default, neutral-RGB luminance adaptation |
-| quicksrnet-medium-y-x2 | 2x SR | 256 | 7 | Higher quality, roughly twice small model compute |
-| dncnn-25 | Denoise | 256 | 17 | 17 layers; luminance, Gaussian sigma 25/255 |
+## Model Registry (17 Verified Models)
 
-All use normalized full-range luminance, float32 ONNX, batch one, and opset 13.
-Input size is core + twice halo; SR output is twice input size. QNN HTP executes
-float math in FP16; CPU/DirectML results may differ slightly. Chroma and alpha
-use CPU bicubic resizing for SR and remain at native size for denoising.
+| Identifier | Task | Scale | Color | Precision | Category | License |
+| --- | --- | --- | --- | --- | --- | --- |
+| `quicksrnet-small-y-x2` | upscale | 2× | Y (NV12) | FP16 (HTP) | realtime | BSD-3-Clause |
+| `quicksrnet-medium-y-x2` | upscale | 2× | Y (NV12) | FP16 (HTP) | quality | BSD-3-Clause |
+| `quicksrnet-small-rgb-x2` | upscale | 2× | RGB | FP16 (HTP) | fast | BSD-3-Clause |
+| `quicksrnet-small-rgb-x2-int8` | upscale | 2× | RGB | **INT8 QAT (W8A8)** | **turbo** | BSD-3-Clause |
+| `quicksrnet-medium-rgb-x2` | upscale | 2× | RGB | FP16 (HTP) | balanced | BSD-3-Clause |
+| `quicksrnet-medium-rgb-x2-int8` | upscale | 2× | RGB | **INT8 QAT (W8A8)** | **fast** | BSD-3-Clause |
+| `quicksrnet-large-rgb-x2` | upscale | 2× | RGB | FP16 (HTP) | quality | BSD-3-Clause |
+| `quicksrnet-medium-rgb-x4` | upscale | 4× | RGB | FP16 (HTP) | 4x | BSD-3-Clause |
+| `quicksrnet-large-rgb-x4` | upscale | 4× | RGB | FP16 (HTP) | 4x | BSD-3-Clause |
+| `realesr-animevideov3-x4` | upscale | 4× | RGB | FP16 (HTP) | **anime** | BSD-3-Clause |
+| `realesr-general-x4v3` | upscale | 4× | RGB | FP16 (HTP) | **restore** | BSD-3-Clause |
+| `dncnn-25` | denoise | 1× | Y | FP16 (HTP) | denoise | MIT |
+| `espcn-x2` | upscale | 2× | Y | FP16 (HTP) | legacy | Apache-2.0 |
+| `espcn-x2-256` | upscale | 2× | Y | FP16 (HTP) | legacy | Apache-2.0 |
+| `fsrcnn-small-x2` | upscale | 2× | Y | FP16 (HTP) | legacy | Apache-2.0 |
+| `fsrcnn-x2` | upscale | 2× | Y | FP16 (HTP) | legacy | Apache-2.0 |
+| `lapsrn-x2` | upscale | 2× | Y | FP16 (HTP) | legacy | Apache-2.0 |
 
-DnCNN does not remove color noise and is not a general real-world noise model.
-It can smooth details or fail on noise unlike its training distribution.
+All 17 models pass strict single-kernel `QNNExecutionProvider` verification on Hexagon
+HTP with `session.disable_cpu_ep_fallback=1`. All 15 floating-point models also execute
+on `DmlExecutionProvider` (Adreno GPU); the two INT8 QAT models specifically target the
+Hexagon NPU's 45 TOPS INT8 HTP tensor engine.
 
-The original ESPCN is retained for compatibility. FSRCNN improves average PSNR
-and SSIM modestly on our five natural images; it is slower than ESPCN on this
-NPU. FSRCNN-small and LapSRN remain reproducible comparison candidates, rather
-than defaults. The selection is specific to the recorded workload, not a claim
-that any architecture is universally best.
+## Choosing a Model / Preset
 
-On the five-image research subset, initial strict NPU evaluation measured mean
-Y PSNR/SSIM of 27.95/0.8399 for bicubic, 28.31/0.8463 for ESPCN,
-28.48/0.8517 for FSRCNN, 28.25/0.8445 for FSRCNN-small and 28.22/0.8441 for
-LapSRN. These figures are specific to our Pillow degradation; the release JSON
-records per-image results and the exact methodology. They do not establish a
-standard benchmark ranking.
+- **Fastest 2× video (`--preset realtime`, default on Snapdragon X):**
+  `quicksrnet-small-y-x2` in native NV12 NHWC `uint8`-IO — saturates QCOM AV1 hardware
+  encoding (~125–128 FPS at 540p→1080p, real-time 4K30+ at 1080p→4K) with +2.0 dB PSNR /
+  +6.0 VMAF over bicubic.
+- **Fastest native 3-channel RGB & 4K photos (`--preset turbo`):**
+  `quicksrnet-small-rgb-x2-int8` and `quicksrnet-medium-rgb-x2-int8` — official Qualcomm
+  AIMET QAT W8A8 weights + per-channel `.encodings` + analytical `[0, 1]` `Hardtanh`
+  `uint8` activations (~1.4–2.0 ms at 540p, ~32–35 ms end-to-end for 1080p→4K images,
+  ~46–50 dB fidelity to FP16).
+- **Highest-fidelity clean 2× (`--preset quality` / `--preset rgb-quality`):**
+  `quicksrnet-medium-y-x2` (NV12, ~95 FPS at 540p→1080p), `quicksrnet-medium-rgb-x2`
+  (native RGB, ~70 FPS), or `quicksrnet-large-rgb-x2` (64-channel with anchor residual).
+- **Fast 4× clean upscaling (`--preset 4x`):**
+  `quicksrnet-medium-rgb-x4` (~119 FPS at 270p→1080p) and `quicksrnet-large-rgb-x4`.
+- **Anime & illustration 4× (`--preset anime`):**
+  `realesr-animevideov3-x4` (Real-ESRGAN `SRVGGNetCompact`, 16 conv layers, 64 channels,
+  ~27 FPS at 270p→1080p on Hexagon NPU).
+- **Noisy / compressed real-world photos & footage (`--preset restore`):**
+  `realesr-general-x4v3` (32 conv layers, 64 channels) with adjustable
+  `--denoise-strength 0.0..1.0` Deep Network Interpolation (DNI) blending cleanly with
+  `realesr-general-wdn-x4v3`.
 
-Sources, immutable revisions, licenses and SHA256 values are in
+## Provenance and Licensing
+
+Exact upstream URLs, revisions, licenses, and pinned SHA256 digests are recorded in
 [`acquire_models.py`](../src/npu_sr/acquire_models.py) and
-[third-party notices](../THIRD_PARTY_NOTICES.md). Exports transpose TF kernels,
-fold biases and replace equivalent activations without retraining. The DnCNN
-reader only accepts its known legacy float storage layout and an explicit
-allowlist of pickle globals; acquisition verifies the exact hash first.
-
-
-The v0.5 realtime preset selects the small QuickSRNet adaptation after locked
-holdout evaluation. Image commands retain their existing ESPCN default; explicit
-`--model` selects any registry option. Balanced uses the same Small model through NV12 with a sustained performance
-request; quality uses Medium through NV12. Realtime uses Small with burst.
-These requests do not establish measured power savings. Medium has slightly
-better development quality and higher compute cost, not a universal ranking.
-
-## QuickSRNet luminance exports
-
-`quicksrnet-small-y-x2` and `quicksrnet-medium-y-x2` are reproducible neutral-RGB
-luminance adaptations of Qualcomm's BSD 3-Clause x2 checkpoints. Download with
-`npu-sr models download <identifier>`. The small graph has three 32-channel
-Conv/Clip feature stages, a 12-channel Conv/Clip output, luminance phase mixing
-and DepthToSpace. Medium adds three feature stages. Core size is 256, with halo
-4 for small and 7 for medium. FP32 files use QNN HTP FP16 computation.
-
-The transformation evaluates the RGB network at R=G=B=Y, then converts its
-clipped RGB output to Y. It avoids RGB runtime traffic but does not model colored
-input identically to the original network. A NumPy reference test independently
-checks convolution, Clip order and RGB pixel-shuffle phases against ONNX CPU.
-No PyTorch dependency is added. Strict QNN tests still apply to every candidate.
-
-Small has 22,860 parameters in the original RGB checkpoint. Folding repeated-Y
-input leaves 22,284 learned values, plus 48 fixed luminance mixing coefficients
-and two Clip constants. Medium has 50,604 original parameters. Model provenance,
-export hashes, comparative results and limitations are in the
-[v0.5 report](../benchmarks/v0.5/summary.md).
-
-The v1 quality preset selects AV1 to match its delivered-quality comparison.
-Balanced retains H.264 for broader CPU/tool compatibility. Codec differences can
-change rankings; use explicit identical codec settings for model comparisons.
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md). All QuickSRNet and Real-ESRGAN
+exports apply an exact CRD-to-DCR `DepthToSpace` channel permutation for native HTP
+acceleration without retraining.

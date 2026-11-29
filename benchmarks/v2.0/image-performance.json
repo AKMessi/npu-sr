@@ -1,0 +1,186 @@
+{
+  "schema_version": 2,
+  "environment": {
+    "npu_sr_version": "1.0.0",
+    "timestamp": "2026-11-29T23:05:04.654202+00:00",
+    "git_commit": "ea3c4b6eb831575dee332111243b04e183d85b26",
+    "working_tree_dirty": true,
+    "python_source_sha256": "b919f3f4e896e7ea91061ac5f6ec82bff2b125da72b5ef03a5366ca55e0c7402",
+    "os": "Windows",
+    "architecture": "ARM64",
+    "python": "3.12.0",
+    "software_versions": {
+      "npu-sr": "1.0.0",
+      "numpy": "2.5.3",
+      "Pillow": "12.3.0",
+      "onnx": "1.23.1",
+      "onnxruntime-windowsml": "1.25.2.202605110140",
+      "wasdk-Microsoft.Windows.AI.MachineLearning": "2.3.0",
+      "winrt-runtime": "3.2.1"
+    },
+    "power": "not measured",
+    "background_processes": "uncontrolled",
+    "power_state": {
+      "ac_line": "battery",
+      "active_power_scheme": "Balanced",
+      "battery_percent": 47,
+      "energy_saver": false
+    },
+    "qnn_catalog_package": "unavailable",
+    "windows_build": 26300,
+    "processor": "Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Oryon(TM) CPU",
+    "npu_driver": "30.0.219.1000"
+  },
+  "v1_0_baseline_1080p_to_4k_ms": 370.5,
+  "upscale_2x_1080p_to_4k": {
+    "quicksrnet-small-y-x2": {
+      "warm_startup_ms": 273.4,
+      "median_total_ms": 86.34,
+      "median_pre_ms": 10.95,
+      "median_inf_ms": 20.55,
+      "median_post_ms": 50.46,
+      "tiles": 1,
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "quicksrnet-small-rgb-x2": {
+      "warm_startup_ms": 300.9,
+      "median_total_ms": 55.21,
+      "median_pre_ms": 2.57,
+      "median_inf_ms": 38.4,
+      "median_post_ms": 9.78,
+      "tiles": 1,
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "quicksrnet-small-rgb-x2-int8": {
+      "warm_startup_ms": 274.9,
+      "median_total_ms": 24.61,
+      "median_pre_ms": 1.39,
+      "median_inf_ms": 9.81,
+      "median_post_ms": 9.43,
+      "tiles": 1,
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "quicksrnet-medium-rgb-x2": {
+      "warm_startup_ms": 328.4,
+      "median_total_ms": 59.41,
+      "median_pre_ms": 2.44,
+      "median_inf_ms": 42.75,
+      "median_post_ms": 10.0,
+      "tiles": 1,
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "quicksrnet-medium-rgb-x2-int8": {
+      "warm_startup_ms": 288.3,
+      "median_total_ms": 29.3,
+      "median_pre_ms": 1.43,
+      "median_inf_ms": 14.47,
+      "median_post_ms": 9.32,
+      "tiles": 1,
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    }
+  },
+  "upscale_4x_270p_to_1080p": {
+    "quicksrnet-medium-rgb-x4": {
+      "warm_startup_ms": 264.3,
+      "median_total_ms": 5.73,
+      "median_inf_ms": 3.37,
+      "tiles": 1,
+      "rgb_psnr_db": 33.03,
+      "y_ssim": 0.8869,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "quicksrnet-large-rgb-x4": {
+      "warm_startup_ms": 286.4,
+      "median_total_ms": 15.9,
+      "median_inf_ms": 14.4,
+      "tiles": 1,
+      "rgb_psnr_db": 33.14,
+      "y_ssim": 0.8898,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "realesr-animevideov3-x4": {
+      "warm_startup_ms": 343.1,
+      "median_total_ms": 36.6,
+      "median_inf_ms": 35.14,
+      "tiles": 1,
+      "rgb_psnr_db": 30.14,
+      "y_ssim": 0.8569,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "realesr-general-x4v3": {
+      "warm_startup_ms": 366.9,
+      "median_total_ms": 52.26,
+      "median_inf_ms": 50.83,
+      "tiles": 1,
+      "rgb_psnr_db": 30.33,
+      "y_ssim": 0.8574,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    },
+    "realesr-general-x4v3-dn0.5": {
+      "warm_startup_ms": 345.7,
+      "median_total_ms": 55.01,
+      "median_inf_ms": 50.86,
+      "tiles": 1,
+      "rgb_psnr_db": 29.82,
+      "y_ssim": 0.8267,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      }
+    }
+  },
+  "batch_10x_1080p_to_4k": {
+    "photos": 10,
+    "input_resolution": [
+      1920,
+      1080
+    ],
+    "output_resolution": [
+      3840,
+      2160
+    ],
+    "model": "quicksrnet-small-rgb-x2-int8",
+    "warm_sessions_created": 1,
+    "warm_sessions_reused": 9,
+    "total_seconds": 0.965,
+    "photos_per_second": 10.36,
+    "median_inference_ms": 10.23
+  }
+}

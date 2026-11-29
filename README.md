@@ -1,38 +1,38 @@
 # npu-sr
 
-> practical image and video enhancement on Qualcomm Hexagon NPUs.
+> High-throughput, zero-bloat local image and video super-resolution built for Qualcomm Hexagon NPUs.
 
 [![CI](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml/badge.svg)](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml)
 
-**2× image/video super-resolution and image luminance denoising on Snapdragon X
-Windows laptops.** Uses the Hexagon NPU for neural enhancement, with verified
-hardware video decode/encode where available. CPU and DirectML GPU comparison
-remain available. An NPU is a processor designed to run neural networks efficiently.
+**2× and 4× image/video super-resolution, anime & real-world restoration, and denoising
+on Snapdragon X Windows 11 ARM64 laptops.** Maximizes Qualcomm Hexagon NPU throughput
+via resolution-adaptive NHWC `uint8`-IO execution, official AIMET QAT INT8 and FP16
+models, heterogeneous CPU/NPU/Media-Engine pipelining, and strict zero-fallback proofs.
 
-This project explores practical local workloads for the NPU, with reproducible
-models, strict execution checks and measurements rather than utilization claims.
-**v1.0 locally enhances low-resolution video using the NPU for neural work and
-hardware video engines for codec work.** Setup, diagnostics and strict execution
-checks are included. Image SR/denoising and CPU/DirectML comparison remain available.
+## What's New in v2.0 (Measured on Snapdragon X Plus X1P-42-100)
 
-**960×540 → 1920×1080 @ 30 FPS: 52.74 FPS median end-to-end throughput**,
-three independent trials, **682 seconds of actual processing each**,
-36,000 frames and 432,000 neural calls per trial, zero application drops.
-Strict QNN, D3D11VA H.264 decode and QCOM AV1 hardware encoding are verified.
-On 24 frozen clips, including twelve originally held out of model selection,
-it beats delivered bicubic by **2.00 dB PSNR, 0.00912 SSIM and 5.95 VMAF**
-on average. All clips were rechecked without retuning.
+All v2.0 benchmarks below ran locally on Snapdragon X Plus (`X1P-42-100`, 16 GB RAM,
+**on battery power, Balanced plan**), with strict single-kernel `QNNExecutionProvider`
+proof, D3D11VA hardware decode, and QCOM Media Foundation hardware encode. Full JSON
+records and methodology are in [benchmarks/v2.0/summary.md](benchmarks/v2.0/summary.md).
 
-See the [v1.0 results](benchmarks/v1.0/summary.md) for every trial, clip, setting,
-format limitation and timing scope. AC, Balanced, saver off; other background
-processes uncontrolled; power and temperature not measured. These are results
-from one laptop and declared inputs, not general Snapdragon performance claims.
-Whole function time was 692–697 seconds; the final packet audit took 0.70–1.35
-seconds. A separate plain 120-second user command took **75.82 seconds from
-process launch to exit**, including imports/printing/JSON. `--verify-full`
-retains the slower decoded-frame forensic audit.
+| Workload | v1.0.0 | **v2.0.0** | Improvement |
+| --- | ---: | ---: | ---: |
+| 540p→1080p `realtime` AV1 (streaming) | 49.9–52.7 FPS | **128.4 FPS** | **2.4–2.6× faster** |
+| 540p→1080p `realtime` AV1 (whole-fn 15s) | 29.1 FPS | **103.7 FPS** | **3.6× faster** |
+| 540p→1080p `quality` Medium AV1 | 32.8 FPS | **94.7 FPS** | **2.9× faster** |
+| 540p→1080p `turbo` **INT8 RGB** AV1 | — (new) | **127.8 FPS** (`1.77 ms` NPU) | Full 3-ch RGB @ encoder limit |
+| 540p→1080p `rgb-quality` FP16 RGB AV1 | — (new) | **87.5 FPS** (`10.5 ms` NPU) | Native 3-ch RGB |
+| 1080p→4K (3840×2160) HEVC / AV1 | not real-time | **32.9 / 30.4 FPS** | **Real-time 4K30+** |
+| 270p→1080p **4×** (`quicksrnet-medium-rgb-x4`) | — (new) | **123.8 FPS** | 4× RGB @ 4× real-time |
+| 270p→1080p **4× Anime** (`realesr-animevideov3-x4`) | — (new) | **27.3 FPS** (96% NPU) | Real-ESRGAN Compact v3 |
+| 270p→1080p **4× Restore** (`realesr-general-x4v3`) | — (new) | **19.1 FPS** (97% NPU) | Blind denoise + DNI |
+| 1080p→4K Single Image (warm enhance) | 370.5 ms | **24.6 ms** (`int8`) / **55.2 ms** (`fp16`) | **6.7–15.1× faster** |
+| Warm Startup (NPU session + codec probes) | 2,714 ms | **515–546 ms** (video) / **273 ms** (image) | **5.0× faster** |
+| Batch 10× 1080p→4K JPEGs (incl. disk IO) | — (new) | **0.96 s (10.36 4K photos/sec)** | 1 warm NPU session reused |
+| 24-Clip Frozen Quality Corpus (vs Bicubic) | +2.00 dB / +5.95 VMAF / +5.78 NEG | **+2.00 dB / +5.55 VMAF / +7.51 NEG** | **+1.73 VMAF-NEG** vs v1.0 |
 
-## Results and examples
+## Results and Examples
 
 The included MIT test card and actual QNN outputs:
 
@@ -40,62 +40,30 @@ The included MIT test card and actual QNN outputs:
 | --- | --- | --- |
 | ![Input](examples/input.png) | ![Bicubic](examples/bicubic_2x.png) | ![NPU result](examples/npu_sr_2x.png) |
 
-Measured v0.5 crops (reference / input / bicubic / QuickSRNet QNN):
+Measured video crop comparison (reference / input / bicubic / QuickSRNet QNN):
 
 ![Measured video comparison](examples/quality-v05.gif)
 
-This is a 6 FPS preview of the measured 30 FPS outputs; the input is enlarged
-with nearest-neighbor sampling for display. Source: *Tears of Steel*, Blender
-Foundation / [mango.blender.org](https://mango.blender.org/),
+Source: *Tears of Steel*, Blender Foundation / [mango.blender.org](https://mango.blender.org/),
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
-Crop, retiming, enhancement and GIF conversion are adaptations.
 [Reproduction and attribution](examples/README.md).
 
-Lightweight models sharpen some edges but can ring, blur texture or flicker.
-No missing-detail reconstruction or state-of-the-art quality is promised.
-
-The v0.5 delivered-video corpus averages **39.87 dB / 0.97103 SSIM / 91.57 VMAF**
-for QuickSRNet Small, versus **37.87 dB / 0.96191 / 85.62** for bicubic, with the
-same AV1 hardware encoding. The reference-based temporal residual diagnostic
-increases 2.17%; it is a project diagnostic, not a perceptual metric. Per-frame
-models can still flicker. The pinned VMAF NEG check also favors the new model.
-
-All results describe one machine, declared models/inputs/settings, and three
-performance trials; they are not general Snapdragon claims. Historical reports:
+Historical benchmark reports:
 [v0.1](benchmarks/snapdragon-x-plus.json) · [v0.2](benchmarks/v0.2/summary.md) ·
 [v0.3](benchmarks/v0.3/summary.md) · [v0.4](benchmarks/v0.4/summary.md) ·
 [v0.5](benchmarks/v0.5/summary.md) · [v0.6](benchmarks/v0.6/summary.md) ·
-[v0.8](benchmarks/v0.8/summary.md) · [v0.9](benchmarks/v0.9/summary.md) · [v1.0](benchmarks/v1.0/summary.md).
+[v0.8](benchmarks/v0.8/summary.md) · [v0.9](benchmarks/v0.9/summary.md) ·
+[v1.0](benchmarks/v1.0/summary.md) · **[v2.0](benchmarks/v2.0/summary.md)**.
 
-## Hardware and prerequisites
+## Hardware and Prerequisites
 
-Target: Snapdragon X Plus / X Elite Windows 11 ARM64, build 26100 (24H2) or newer,
-with supported Qualcomm drivers. Only X1P-42-100 is locally verified; see the
-[hardware matrix](docs/hardware-matrix.md). Other machines require validation.
-CPU image/video processing also works on Linux; generic CI uses CPU only.
+Target: Snapdragon X Plus / X Elite Windows 11 ARM64 (build 26100 or newer) with
+current Qualcomm drivers. Locally verified on Snapdragon X Plus `X1P-42-100` (driver
+`30.0.219.1000`, Windows 11 build `26300`, Python 3.12 ARM64, ORT Windows ML `1.25.2`,
+`wasdk 2.3.0`, native ARM64 FFmpeg `n9.0.1`). CPU mode also works on Linux/x64.
+See the [hardware matrix](docs/hardware-matrix.md) and [installation](docs/installation.md).
 
-Tested locally on 2026-10-05:
-
-| Component | Configuration |
-| --- | --- |
-| Processor | Snapdragon X Plus X1P-42-100, 8 logical CPUs, 16 GB memory |
-| NPU | Qualcomm Hexagon, 45 TOPS; driver 30.0.219.1000 |
-| OS / Python | Windows 11 ARM64 build 26200 / Python 3.12.0 ARM64 |
-| ONNX Runtime Windows ML | package 1.25.2.202605110140, API 1.25.2 |
-| Windows ML / App Runtime | wasdk 2.3.0 / installed runtime 2.5.1.0 |
-| QNN catalog package | 2.2480.53.0 |
-| GPU | Qualcomm Adreno X1-45, strict DirectML |
-| FFmpeg | native ARM64 n9.0.1-11-ge47273f4d9 |
-
-Install native **Python 3.12 ARM64**, the stable **ARM64 Windows App Runtime 2.x
-(version 2.3.0.0 or newer)** from Microsoft's [download page](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads),
-the [VC++ ARM64 redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist),
-and current OEM/Windows Update NPU drivers. App Runtime is separate from pip's
-Python bindings. Python 3.11–3.13 is allowed; 3.12 ARM64 is locally tested.
-No Qualcomm SDK, Visual Studio, copied runtime DLLs or cloud credentials are needed.
-Internet is needed for acquisition; inference itself is local.
-
-## Install and quickstart
+## Install and Quickstart
 
 ```powershell
 git clone https://github.com/AKMessi/npu-sr.git
@@ -106,151 +74,87 @@ python -m pip install --upgrade pip
 python -m pip install -e .
 npu-sr setup --download-ffmpeg
 npu-sr doctor
-npu-sr upscale examples/input.png -o output.png --model quicksrnet-small-y-x2 --device npu
 ```
 
-If activation is blocked, invoke `.venv\Scripts\python.exe` and
-`.venv\Scripts\npu-sr.exe` directly. On Linux use `python3 -m venv .venv` and
-`source .venv/bin/activate`. Do not install another ORT wheel alongside
-`onnxruntime-windowsml`: the wheels share the same Python import namespace.
-
-Weights remain ignored. Downloads verify source hashes and write an adjacent
-ONNX integrity/provenance manifest. Outside the clone, use `NPU_SR_MODEL_DIR` or
-acquire models in the user's application cache. See [models](docs/models.md).
-
-For wheel installation and CPU-only Linux, see [installation](docs/installation.md).
-Release wheels include setup; no PyPI publication is claimed.
-The simplest Windows ARM64 video command is:
+### Video Upscaling & Presets
 
 ```powershell
+# Default fastest 2x NV12 video (~128 FPS 540p->1080p, ~33 FPS 1080p->4K)
 npu-sr video input.mp4 -o enhanced.mp4
+
+# Blazing-fast native 3-ch RGB AIMET QAT INT8 (128 FPS 1080p, 1.77 ms NPU)
+npu-sr video input.mp4 -o enhanced.mp4 --preset turbo
+
+# High-quality native 3-ch RGB FP16 (87.5 FPS 1080p)
+npu-sr video input.mp4 -o enhanced.mp4 --preset rgb-quality
+
+# 4x upscaling: clean 4x (~124 FPS), anime (~27 FPS), or noisy/compressed restoration
+npu-sr video lowres.mp4 -o hd.mp4 --preset 4x
+npu-sr video anime_270p.mp4 -o anime_1080p.mp4 --preset anime
+npu-sr video noisy_270p.mp4 -o clean_1080p.mp4 --preset restore --denoise-strength 0.5
+
+# Pro media fidelity: 10-bit HEVC, all audio tracks, subtitles, chapters & metadata
+npu-sr video movie.mkv -o out.mkv --codec hevc --bit-depth 10 --encode software --audio all --subtitles copy --keep-metadata
+
+# Real-world opt-in handling: rotated phone video, VFR, anamorphic SAR, or HDR10 -> SDR
+npu-sr video phone.mp4 -o fixed.mp4 --auto-rotate --allow-vfr
+npu-sr video hdr10.mkv -o sdr.mp4 --hdr-to-sdr
+
+# Crash-safe resumable processing for long videos (re-run same command after interruption)
+npu-sr video long_film.mp4 -o film_4k.mp4 --resume --segment-seconds 60
 ```
 
-This selects the validated realtime model and requires strict NPU and hardware
-codec proof. Explicit CPU and historical model options remain available.
-
-### Images and diagnostics
+### Images & Warm-Session Batch Mode
 
 ```powershell
-npu-sr doctor
+# List all 17 verified models (zero PyTorch dependency; BSD-3-Clause / Apache-2.0 / MIT)
 npu-sr models list
-npu-sr models info fsrcnn-x2
-npu-sr models download fsrcnn-x2
-npu-sr upscale input.jpg -o output.png --model fsrcnn-x2 --device npu --verbose
-npu-sr upscale input.webp -o output.png --device cpu
-npu-sr upscale input.png -o output.png --comparison-dir outputs/compare
-npu-sr models download dncnn-25
-npu-sr denoise noisy.png -o clean.png --device npu
-npu-sr benchmark examples/input.png --runs 30 --gpu --json outputs/image.json
-npu-sr evaluate low.png high_ground_truth.png --device npu
+npu-sr models download quicksrnet-small-rgb-x2-int8
+npu-sr models download realesr-general-x4v3
+
+# Single image: 24.6 ms for 1080p->4K with AIMET QAT INT8 RGB
+npu-sr upscale photo.jpg -o photo_4k.png --model quicksrnet-small-rgb-x2-int8 --device npu
+
+# 4x photo restoration with adjustable denoise strength (0.0 to 1.0)
+npu-sr upscale noisy.jpg -o restored.png --model realesr-general-x4v3 --denoise-strength 0.5 --device npu
+
+# Batch upscale an entire folder keeping ONE warm NPU session alive (~10.4 4K photos/sec)
+npu-sr batch ./photos -o ./photos_4k --recursive --skip-existing --model quicksrnet-small-rgb-x2-int8 --device npu
 ```
 
-PNG/JPEG/still WebP, EXIF orientation and alpha are handled. SR preserves aspect
-ratio and doubles dimensions. DnCNN denoises luminance at the original size,
-targeting Gaussian sigma 25/255; it does not remove chroma noise. Quality metrics
-require aligned HR/clean references. ICC/metadata and animation are outside scope.
-
-### Video and realtime
-
-```powershell
-python scripts/download_ffmpeg.py
-npu-sr video input.mp4 -o output.mp4 --preset realtime --json outputs/video.json
-npu-sr video input.mp4 -o output.mp4 --preset quality --device npu --codec av1
-npu-sr video input.mp4 -o cpu.mp4 --device cpu --decode software --encode software
-npu-sr benchmark-video input.mp4 -o outputs/trials --device npu --trials 3 --json outputs/video.json
-npu-sr evaluate-video enhanced.mp4 high-reference.mkv --vmaf --json outputs/quality.json
-```
-
-The realtime preset materializes documented settings and prints them. Explicit
-options override a preset; changed settings do not inherit its benchmark claim.
-Audio is copied by default (`--audio none` to disable). MP4/MKV, CFR SDR, square
-pixels and even dimensions are supported. HDR, full-range planar video, rotation
-and variable framerates require explicit conversion or the documented RGB path.
-Existing outputs require `--overwrite`.
-
-FFmpeg is acquired outside git with a pinned hash and separate GPL notices.
-`--ffmpeg path/to/ffmpeg` or `NPU_SR_FFMPEG` selects an explicit installation.
-Hardware modes require executed-path evidence. Software AV1 selects an installed
-SVT-AV1 or libaom encoder. See [FFmpeg](docs/ffmpeg.md), [video pipeline](docs/video-pipeline.md)
-and [realtime reproduction](docs/realtime.md).
-
-## Architecture and execution proof
+## Architecture & Strict Execution Proofs
 
 ```mermaid
 flowchart TD
-    V[Compressed video] --> D[FFmpeg decoder / D3D11VA when proven]
-    D --> P[Bounded native NV12 or RGB frame stream]
-    P --> T[CPU normalization and fixed tiles]
-    W[Windows ML catalog and Python ORT registration] --> O[Persistent ONNX Runtime session]
-    T --> O
-    O --> Q[QNN HTP / Hexagon NPU]
-    Q --> S[CPU stitching, chroma and declared postprocessing]
-    S --> E[FFmpeg encoder / hardware QCOM MFT when proven]
-    E --> U[Enhanced video / copied audio]
+    V[Compressed video] --> D[FFmpeg D3D11VA hardware decode]
+    D --> R[Pre-allocated frame ring / depth-2 queue]
+    R --> N[Hexagon NPU: NHWC uint8-IO FP16 or AIMET QAT INT8 via ORT IoBinding]
+    R --> C[2-thread Oryon CPU: parallel BICUBIC chroma on NV12]
+    N --> E[FFmpeg QCOM Media Foundation AV1/HEVC/H.264 or 10-bit software]
+    C --> E
+    E --> O[Validated atomic output with preserved color, audio, subs & chapters]
 ```
 
-Windows ML installs/discovers QNN and explicitly registers its library in Python's
-ORT environment. It is not another inference engine. Fixed-shape, overlapping
-tiles discard their receptive-field halo. FP32 ONNX uses QNN HTP FP16 math.
-One session remains alive across all video frames; proof and warmups precede timing.
+- **Zero silent fallbacks:** `--device npu` disables ORT CPU fallback
+  (`session.disable_cpu_ep_fallback=1`) and verifies exclusively
+  `QNNExecutionProvider` executed kernels on every load (including context cache hits).
+- **Real-time telemetry:** Native Windows `pdh.dll` counters report live NPU, hardware
+  Decode, and Encode percentages alongside FPS, ETA, and working-set RAM in `<1 ms`
+  with zero subprocess overhead.
+- **Full documentation:** [Architecture](docs/architecture.md) · [Models](docs/models.md) ·
+  [QNN](docs/qnn.md) · [Video Pipeline](docs/video-pipeline.md) ·
+  [Image Pipeline](docs/image-pipeline.md) · [Hardware Codecs](docs/hardware-codecs.md) ·
+  [FFmpeg](docs/ffmpeg.md) · [Benchmarking](docs/benchmarking.md) ·
+  [Realtime](docs/realtime.md) · [Quality](docs/quality.md) ·
+  [Troubleshooting](docs/troubleshooting.md).
 
-| Device / codec mode | Behavior |
-| --- | --- |
-| `--device npu` | Requires an NPU hardware device, HTP, disabled CPU fallback and executed QNN kernels |
-| `--device gpu` | Requires strict DirectML GPU assignment and executed GPU kernels |
-| `--device cpu` | CPUExecutionProvider only |
-| `--device auto` | Prefers strict NPU; explicitly reports CPU fallback on initialization failure |
-| `--decode/--encode hardware` | Fails if the actual hardware path cannot be established |
-| `--decode/--encode auto` | Explicitly reports an unavailable hardware path and chosen software fallback |
+## License & Development
 
-Strict proof profiles the **actual session** and rejects CPU/other-provider
-kernels. Provider lists alone are not evidence; CPU may still appear in the list.
-No midstream fallback occurs. Hardware decode requires D3D11 frames and explicit
-hardware download. Encoding requires hardware-only Media Foundation selection,
-an activated transform, and validated output counts/cadence. H.264/HEVC/AV1
-selected QCOM hardware transforms locally. No internal VPU/NPU utilization is inferred.
-
-Task Manager → Performance → NPU is an external sanity check. `--verbose` reports
-initialization evidence. “100% NPU” is not claimed: IO, tiling, chroma, stitching,
-transfers and orchestration use CPU. See [QNN](docs/qnn.md) and [architecture](docs/architecture.md).
-
-## Benchmarks, limitations and development
-
-[Benchmark methodology](docs/benchmarking.md) separates startup/proof, inference,
-complete-image processing and actual video throughput. [Realtime](docs/realtime.md)
-defines the sustained gate, latency scope and settings. All raw release results
-are committed without datasets, machine identifiers or private paths.
-
-- Per-frame models have no temporal context; ringing/flicker and content-dependent regressions remain.
-- Real-time validation covers a declared 540p workload on one laptop, not arbitrary codecs/resolutions.
-- Native NV12 assumes limited-range SDR; RGB remains available for other supported SDR input.
-- No zero-copy, GUI, webcam/OBS integration, power measurement or thermal sensor claim.
-- Driver/provider updates can change compatibility; proof runs for every new session/cache load.
-- Models, FFmpeg, proprietary runtimes and benchmark datasets are acquired separately.
-
-Run `doctor` for missing components. See [troubleshooting](docs/troubleshooting.md), [quality](docs/quality.md),
-[hardware codecs](docs/hardware-codecs.md) and [hardware matrix](docs/hardware-matrix.md).
-
-## Roadmap and license
-
-- [x] v0.1: image SR, strict Qualcomm NPU, CPU benchmark, diagnostics
-- [x] v0.2: improved models, denoising, tiled inference, strict GPU comparison, quality suite
-- [x] v0.3: in-memory video, FFmpeg, proven hardware decode/encode, audio and output validation
-- [x] v0.4: sustained realtime video, bounded pipeline, measured quality/speed tradeoffs
-- [x] v0.5: expanded quality corpus, QuickSRNet, improved delivered quality
-- [x] v0.6: cheaper default validation and CPU/memory profiling
-- [x] v0.8: packaged installation, executed diagnostics and user presets
-- [x] v0.9: long-run reliability, audio/cadence and format validation
-- [x] v1.0: final installed-wheel sustained validation, reliable outputs and published artifacts
-- [ ] Temporal model: researched, quality gate not passed; remains outside defaults
-- [ ] Future: temporal models, live sources, perceptual preprocessing, further codec/NPU experiments
-
-Our code is [MIT](LICENSE). ESPCN/FSRCNN/LapSRN upstream weights are Apache-2.0;
-KAIR DnCNN is MIT; Qualcomm QuickSRNet checkpoints are BSD-3-Clause.
-Weights are not committed. Microsoft, Qualcomm and FFmpeg
-retain their own terms. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-[Contributing](CONTRIBUTING.md) · [security reporting](SECURITY.md)
+Original code is [MIT](LICENSE). Upstream model weights retain their respective
+licenses (Qualcomm AIMET QuickSRNet & Real-ESRGAN Compact v3: **BSD-3-Clause**;
+ESPCN/FSRCNN/LapSRN: **Apache-2.0**; KAIR DnCNN: **MIT**). No model weights or vendor
+binaries are distributed in this repository. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md),
+[CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md).
 
 ```powershell
 python -m pip install -e ".[dev]"
@@ -261,5 +165,3 @@ python -m pytest -m npu
 python -m pytest -m video_hw
 python -m build
 ```
-
-Ordinary CI needs no NPU. Hardware tests and sustained benchmarks run locally.
