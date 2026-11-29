@@ -186,6 +186,56 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         help="Real-ESRGAN General DNI denoise blend (0.0-1.0, for realesr-general-x4v3)",
     )
+    video.add_argument(
+        "--resume",
+        action="store_true",
+        help="Crash-safe keyframe-aligned segmented processing with atomic resume checkpoints",
+    )
+    video.add_argument(
+        "--segment-seconds",
+        type=positive,
+        default=60,
+        help="Target segment duration in seconds when --resume is enabled (default: 60)",
+    )
+    batch = commands.add_parser(
+        "batch", help="Batch upscale directories/files while keeping warm NPU sessions alive"
+    )
+    batch.add_argument("inputs", nargs="+", type=Path, help="Input files or directories")
+    batch.add_argument("-o", "--output-dir", type=Path, required=True)
+    batch.add_argument("--type", choices=["auto", "image", "video"], default="auto")
+    batch.add_argument("-r", "--recursive", action="store_true")
+    batch.add_argument("--skip-existing", action="store_true")
+    batch.add_argument("--overwrite", action="store_true")
+    batch.add_argument("--suffix", default="", help="Filename suffix before extension (e.g. _2x)")
+    batch.add_argument("--image-ext", choices=[".png", ".jpg", ".jpeg", ".webp"])
+    batch.add_argument("--video-ext", choices=[".mp4", ".mkv"])
+    batch.add_argument("--model", default=None)
+    batch.add_argument(
+        "--preset",
+        choices=[
+            "quality",
+            "balanced",
+            "realtime",
+            "turbo",
+            "rgb-quality",
+            "4x",
+            "anime",
+            "restore",
+        ],
+    )
+    batch.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"], default="auto")
+    batch.add_argument("--codec", choices=["h264", "hevc", "av1"])
+    batch.add_argument("--bit-depth", type=int, choices=[8, 10], default=8)
+    batch.add_argument("--audio", choices=["copy", "all", "none"], default="copy")
+    batch.add_argument("--subtitles", choices=["none", "copy"], default="none")
+    batch.add_argument("--keep-metadata", action="store_true")
+    batch.add_argument("--denoise-strength", type=float)
+    batch.add_argument("--resume", action="store_true")
+    batch.add_argument("--segment-seconds", type=positive, default=60)
+    batch.add_argument("--ffmpeg", type=Path)
+    batch.add_argument("--cache-dir", type=Path)
+    batch.add_argument("--json", type=Path)
+    batch.add_argument("--verbose", action="store_true")
     video_bench = commands.add_parser(
         "benchmark-video",
         parents=[video],
@@ -583,7 +633,19 @@ def _video(args: argparse.Namespace) -> int:
             print(f"Sustained real-time gate: {report['realtime_acceptance']}")
             return 0 if report["realtime_acceptance"]["passed"] else 1
         return 0
-    report = process_video(args.input, args.output, settings, progress, progress.initialize)
+    if getattr(args, "resume", False):
+        from .resumable import process_video_resumable
+
+        report = process_video_resumable(
+            args.input,
+            args.output,
+            settings,
+            segment_seconds=args.segment_seconds,
+            progress=progress,
+            initialized=progress.initialize,
+        )
+    else:
+        report = process_video(args.input, args.output, settings, progress, progress.initialize)
     width, height = report["input"]["resolution"]
     out_width, out_height = report["output"]["resolution"]
     print(f"Input:       {width} × {height} @ {report['input']['frame_rate']} FPS")
@@ -619,10 +681,100 @@ def _video(args: argparse.Namespace) -> int:
     print(f"Validation:  {report['output_validation_seconds']:.1f} s (after codec processing)")
     print(f"Elapsed:     {report['total_seconds']:.1f} s (including startup and validation)")
     print(f"Real-time factor: {report['real_time_factor']:.2f} (processing / source duration)")
+    if report.get("resumable"):
+        print(
+            f"Resumable:   {report['segments_total']} segments "
+            f"({report['segments_reused']} reused, {report['segments_processed']} processed)"
+        )
     print(f"Saved:       {args.output}")
     if args.json:
         save_report(report, args.json)
     return 0
+
+
+def _batch(args: argparse.Namespace) -> int:
+    from .batch import process_batch
+    from .benchmark import save_report
+    from .video import VideoSettings, settings_for_preset
+
+    video_preset = args.preset
+    if video_preset is None and args.model is None:
+        from .qnn import platform_problem
+
+        video_preset = (
+            "realtime"
+            if platform_problem() is None and args.device not in {"cpu", "gpu"}
+            else "balanced"
+        )
+    v_overrides: dict = {
+        "model": args.model,
+        "device": args.device,
+        "codec": args.codec,
+        "bit_depth": args.bit_depth,
+        "audio": args.audio,
+        "subtitles": args.subtitles,
+        "keep_metadata": args.keep_metadata,
+        "denoise_strength": args.denoise_strength,
+        "ffmpeg": args.ffmpeg,
+        "cache_dir": args.cache_dir,
+        "include_audit_hashes": False,
+    }
+    if v_overrides.get("model") in MODELS and MODELS[v_overrides["model"]].color_space == "rgb":
+        v_overrides["frame_format"] = "rgb24"
+    video_settings = settings_for_preset(video_preset, v_overrides)
+    if video_settings.cache_dir is None and video_settings.device != "cpu":
+        from dataclasses import replace
+
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache"))
+        video_settings = replace(video_settings, cache_dir=root / "npu-sr" / "contexts")
+
+    def _log_item(index: int, total: int, row: dict) -> None:
+        name = Path(row["input"]).name
+        status = row["status"]
+        if status == "ok" and row["kind"] == "image":
+            print(
+                f"[{index}/{total}] {name} -> OK "
+                f"({row['elapsed_ms']:.0f} ms, inf {row['inference_ms']:.1f} ms)"
+            )
+        elif status == "ok":
+            print(
+                f"[{index}/{total}] {name} -> OK "
+                f"({row['end_to_end_fps']:.1f} FPS, {row['frames']} frames)"
+            )
+        elif status == "skipped":
+            print(f"[{index}/{total}] {name} -> skipped (exists)")
+        else:
+            print(f"[{index}/{total}] {name} -> FAILED: {row.get('error', 'unknown')}")
+
+    report = process_batch(
+        args.inputs,
+        args.output_dir,
+        media_type=args.type,
+        recursive=args.recursive,
+        skip_existing=args.skip_existing,
+        overwrite=args.overwrite,
+        suffix=args.suffix,
+        image_ext=args.image_ext,
+        video_ext=args.video_ext,
+        image_model=args.model,
+        device=args.device,
+        cache_dir=args.cache_dir,
+        denoise_strength=args.denoise_strength,
+        video_settings=video_settings if isinstance(video_settings, VideoSettings) else None,
+        resume_video=args.resume,
+        segment_seconds=args.segment_seconds,
+        verbose=args.verbose,
+        on_item=_log_item,
+    )
+    print(
+        f"\nBatch complete: {report['succeeded']} succeeded, {report['skipped']} skipped, "
+        f"{report['failed']} failed in {report['total_seconds']:.2f} s "
+        f"(warm sessions: {report['warm_sessions_created']} created, "
+        f"{report['warm_sessions_reused']} reused)"
+    )
+    if args.json:
+        save_report(report, args.json)
+    return 0 if report["failed"] == 0 else 1
 
 
 def _video_quality(args: argparse.Namespace) -> int:
@@ -665,6 +817,7 @@ def main(argv: list[str] | None = None) -> int:
             "benchmark-video": _video,
             "benchmark-realtime": _video,
             "evaluate-video": _video_quality,
+            "batch": _batch,
         }[args.command](args)
     except KeyboardInterrupt:
         print("Cancelled; child processes cleaned up.", file=sys.stderr)

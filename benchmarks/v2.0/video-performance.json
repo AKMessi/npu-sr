@@ -1,0 +1,396 @@
+{
+  "schema_version": 2,
+  "environment": {
+    "npu_sr_version": "1.0.0",
+    "timestamp": "2026-11-29T23:05:04.654202+00:00",
+    "git_commit": "ea3c4b6eb831575dee332111243b04e183d85b26",
+    "working_tree_dirty": true,
+    "python_source_sha256": "b919f3f4e896e7ea91061ac5f6ec82bff2b125da72b5ef03a5366ca55e0c7402",
+    "os": "Windows",
+    "architecture": "ARM64",
+    "python": "3.12.0",
+    "software_versions": {
+      "npu-sr": "1.0.0",
+      "numpy": "2.5.3",
+      "Pillow": "12.3.0",
+      "onnx": "1.23.1",
+      "onnxruntime-windowsml": "1.25.2.202605110140",
+      "wasdk-Microsoft.Windows.AI.MachineLearning": "2.3.0",
+      "winrt-runtime": "3.2.1"
+    },
+    "power": "not measured",
+    "background_processes": "uncontrolled",
+    "power_state": {
+      "ac_line": "battery",
+      "active_power_scheme": "Balanced",
+      "battery_percent": 47,
+      "energy_saver": false
+    },
+    "qnn_catalog_package": "unavailable",
+    "windows_build": 26300,
+    "processor": "Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Oryon(TM) CPU",
+    "npu_driver": "30.0.219.1000"
+  },
+  "profiles": {
+    "realtime_540p_to_1080p_av1": {
+      "preset": "realtime",
+      "model": "quicksrnet-small-y-x2",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 452,
+      "trials": 3,
+      "median_streaming_fps": 128.38,
+      "all_streaming_fps": [
+        128.54,
+        128.38,
+        118.94
+      ],
+      "median_whole_fn_fps": 103.72,
+      "median_startup_ms": 529.9,
+      "median_inference_ms": 4.75,
+      "median_enhancement_ms": 5.19,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 91.7,
+      "encode_mean_percent": 66.6,
+      "peak_rss_mib": 572.7,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "quality_540p_to_1080p_av1": {
+      "preset": "quality",
+      "model": "quicksrnet-medium-y-x2",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 452,
+      "trials": 3,
+      "median_streaming_fps": 94.69,
+      "all_streaming_fps": [
+        94.52,
+        94.69,
+        94.87
+      ],
+      "median_whole_fn_fps": 83.25,
+      "median_startup_ms": 545.5,
+      "median_inference_ms": 9.09,
+      "median_enhancement_ms": 9.57,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 82.2,
+      "encode_mean_percent": 53.0,
+      "peak_rss_mib": 529.5,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "turbo_int8_rgb_540p_to_1080p_av1": {
+      "preset": "turbo",
+      "model": "quicksrnet-small-rgb-x2-int8",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 452,
+      "trials": 3,
+      "median_streaming_fps": 127.78,
+      "all_streaming_fps": [
+        128.37,
+        126.76,
+        127.78
+      ],
+      "median_whole_fn_fps": 108.48,
+      "median_startup_ms": 515.0,
+      "median_inference_ms": 1.77,
+      "median_enhancement_ms": 1.79,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 84.6,
+      "encode_mean_percent": 99.9,
+      "peak_rss_mib": 660.6,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "rgb_quality_540p_to_1080p_av1": {
+      "preset": "rgb-quality",
+      "model": "quicksrnet-medium-rgb-x2",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 452,
+      "trials": 3,
+      "median_streaming_fps": 87.49,
+      "all_streaming_fps": [
+        87.19,
+        87.77,
+        87.49
+      ],
+      "median_whole_fn_fps": 77.53,
+      "median_startup_ms": 544.1,
+      "median_inference_ms": 10.5,
+      "median_enhancement_ms": 10.52,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 86.7,
+      "encode_mean_percent": 52.6,
+      "peak_rss_mib": 579.5,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "realtime_1080p_to_4k_hevc": {
+      "preset": "realtime",
+      "model": "quicksrnet-small-y-x2",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "codec": "hevc",
+      "frames": 60,
+      "trials": 2,
+      "median_streaming_fps": 32.89,
+      "all_streaming_fps": [
+        32.56,
+        33.22
+      ],
+      "median_whole_fn_fps": 22.72,
+      "median_startup_ms": 753.5,
+      "median_inference_ms": 20.43,
+      "median_enhancement_ms": 22.11,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 0.0,
+      "encode_mean_percent": 0.0,
+      "peak_rss_mib": 0.0,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - HEVC"
+    },
+    "realtime_1080p_to_4k_av1": {
+      "preset": "realtime",
+      "model": "quicksrnet-small-y-x2",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "codec": "av1",
+      "frames": 60,
+      "trials": 2,
+      "median_streaming_fps": 30.42,
+      "all_streaming_fps": [
+        30.44,
+        30.4
+      ],
+      "median_whole_fn_fps": 20.85,
+      "median_startup_ms": 747.8,
+      "median_inference_ms": 20.55,
+      "median_enhancement_ms": 22.21,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 0.0,
+      "encode_mean_percent": 0.0,
+      "peak_rss_mib": 0.0,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "turbo_int8_rgb_1080p_to_4k_hevc": {
+      "preset": "turbo",
+      "model": "quicksrnet-small-rgb-x2-int8",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "codec": "hevc",
+      "frames": 60,
+      "trials": 2,
+      "median_streaming_fps": 28.36,
+      "all_streaming_fps": [
+        28.29,
+        28.42
+      ],
+      "median_whole_fn_fps": 21.06,
+      "median_startup_ms": 669.4,
+      "median_inference_ms": 6.67,
+      "median_enhancement_ms": 6.7,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 24.1,
+      "encode_mean_percent": 0.0,
+      "peak_rss_mib": 1268.5,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - HEVC"
+    },
+    "4x_medium_rgb_270p_to_1080p_av1": {
+      "preset": "4x",
+      "model": "quicksrnet-medium-rgb-x4",
+      "input_resolution": [
+        480,
+        270
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 300,
+      "trials": 2,
+      "median_streaming_fps": 123.8,
+      "all_streaming_fps": [
+        123.14,
+        124.46
+      ],
+      "median_whole_fn_fps": 98.51,
+      "median_startup_ms": 524.8,
+      "median_inference_ms": 3.35,
+      "median_enhancement_ms": 3.37,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 88.4,
+      "encode_mean_percent": 50.0,
+      "peak_rss_mib": 602.7,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "anime_realesr_4x_270p_to_1080p_av1": {
+      "preset": "anime",
+      "model": "realesr-animevideov3-x4",
+      "input_resolution": [
+        480,
+        270
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 300,
+      "trials": 2,
+      "median_streaming_fps": 27.28,
+      "all_streaming_fps": [
+        27.25,
+        27.32
+      ],
+      "median_whole_fn_fps": 25.49,
+      "median_startup_ms": 674.4,
+      "median_inference_ms": 35.89,
+      "median_enhancement_ms": 35.92,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 95.8,
+      "encode_mean_percent": 17.6,
+      "peak_rss_mib": 532.3,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "restore_realesr_4x_dn05_270p_to_1080p_av1": {
+      "preset": "restore",
+      "model": "realesr-general-x4v3 (dn=0.50)",
+      "input_resolution": [
+        480,
+        270
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "codec": "av1",
+      "frames": 300,
+      "trials": 2,
+      "median_streaming_fps": 19.07,
+      "all_streaming_fps": [
+        19.06,
+        19.07
+      ],
+      "median_whole_fn_fps": 17.95,
+      "median_startup_ms": 872.1,
+      "median_inference_ms": 51.68,
+      "median_enhancement_ms": 51.72,
+      "tiles_per_frame": 1,
+      "runtime_layout": "nhwc",
+      "runtime_io_dtype": "uint8",
+      "npu_mean_percent": 96.7,
+      "encode_mean_percent": 12.7,
+      "peak_rss_mib": 511.2,
+      "strict_qnn_kernels": {
+        "QNNExecutionProvider": 1
+      },
+      "decode_method": "D3D11VA hardware",
+      "encode_transform": "QCOM Hardware Encoder - AV1"
+    },
+    "resumable_3seg_540p_to_1080p_av1": {
+      "segments_total": 3,
+      "frames": 452,
+      "whole_command_fps": 67.54,
+      "total_seconds": 6.69
+    }
+  }
+}

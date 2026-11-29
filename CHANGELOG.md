@@ -1,5 +1,65 @@
 # Changelog
 
+## 2.0.0 — 2026-11-30
+
+### Milestone 1 — Sub-Second Startup & Live Hardware Telemetry
+- Replace slow PowerShell WMI hardware queries (~2–5.5 s) with native Windows
+  Registry lookup (`<1 ms`) and `powercfg.exe` (~100 ms) with `powrprof.dll`
+  (`~1.8 ms`).
+- Add native `pdh.dll` `AcceleratorTelemetry` (`<1 ms/poll`, zero subprocesses)
+  reporting live NPU, hardware Decode, Encode, and GPU utilization in console
+  progress (with ETA and RAM MiB) and JSON summaries.
+- Parallelize hardware decode/encode codec probes and overlap FFmpeg timeline
+  inspection with NPU session startup; defer heavy input/FFmpeg SHA256 hashing
+  to `--json` audit runs. Warm startup dropped from **2,714 ms → 515–546 ms**.
+
+### Milestone 2 — Zero-Copy NHWC `uint8`-IO QNN Engine & Heterogeneous Pipelining
+- Add `fast_graph.py` to specialize verified static ONNX models into cached
+  resolution-adaptive NHWC native `uint8`-I/O graphs with QNN HTP optimization
+  mode 3 (full-frame up to 1080p→4K for lightweight models; feathered large tiles
+  for heavy 64-channel models), eliminating NCHW layout cliffs and CPU float32
+  normalization/quantization.
+- Add zero-allocation `Runtime.run_into()` via ORT `IoBinding`, schema-v2
+  `ContextCache`, and pre-allocated input/output frame ring buffers.
+- Add `FastNV12Enhancer` overlapping Hexagon NPU Y-SR with 2-thread Oryon CPU
+  BICUBIC U/V upscaling. On Snapdragon X Plus (battery, Balanced):
+  - **540p30→1080p30 `realtime` AV1:** **128.4 FPS** streaming (**103.7 FPS**
+    whole-fn) vs v1.0.0's 49.9–52.7 FPS (**2.4–2.6× faster** streaming, **3.6×**
+    whole-fn), saturating Hexagon NPU (92% avg) and QCOM AV1 encoder.
+  - **540p30→1080p30 `quality` Medium AV1:** **94.7 FPS** streaming (vs 32.8 FPS,
+    **2.9× faster**).
+  - **1080p30→4K30 HEVC / AV1:** **32.9 FPS / 30.4 FPS** (real-time 4K30+).
+
+### Milestone 3 — Native RGB 2×/4×, AIMET QAT INT8, Real-ESRGAN v3 & Fast Image Pipeline
+- Expand verified BSD-3-Clause model catalog from 8 → **17 models** via pure-NumPy
+  allowlisted exporters (zero PyTorch dependency, CRD-to-DCR `DepthToSpace`):
+  - Native 3-ch RGB QuickSRNet 2×/4× (`small`, `medium`, `large` with anchor skip).
+  - Official Qualcomm AIMET QAT W8A8 INT8 RGB (`quicksrnet-small-rgb-x2-int8`,
+    `quicksrnet-medium-rgb-x2-int8`) using pinned `.encodings` and analytical
+    `[0, 1]` `Hardtanh` `uint8` activations (**127.8 FPS** 1080p video at 1.77 ms
+    NPU latency, **24.6 ms** 1080p→4K image — **15.1× faster** than v1.0.0's 370.5 ms).
+  - Real-ESRGAN Compact v3 (`realesr-animevideov3-x4` at **27.3 FPS**,
+    `realesr-general-x4v3` at **19.1 FPS** with `--denoise-strength` DNI blend).
+- Add `FastRGBVideoEnhancer`, feathered tile stitching (`stitch_tile_feathered`),
+  and presets `turbo`, `rgb-quality`, `4x`, `anime`, and `restore`.
+
+### Milestone 4 — Reference-Grade Media Fidelity
+- Preserve all four color metadata tags (`color_primaries`, `color_trc`,
+  `colorspace`, `color_range`) end-to-end across MP4 (`+write_colr`, `setparams`)
+  and MKV, eliminating unintended color conversions (+1.73 VMAF-NEG across all
+  24 frozen clips vs v1.0.0; +7.51 VMAF-NEG and +2.00 dB PSNR vs bicubic).
+- Support full-range (`pc`) SDR NV12 without 16–235 clipping, verified true 10-bit
+  `yuv420p10le` software HEVC/AV1 (`--bit-depth 10`), multi-audio (`--audio all`),
+  subtitles (`--subtitles copy`), metadata/chapters (`--keep-metadata`), and opt-in
+  `--auto-rotate`, `--preserve-sar`, `--allow-vfr`, and `--hdr-to-sdr`.
+
+### Milestone 5 — Crash-Safe Resumable Video & Warm-Session Batch Mode
+- Add `--resume` and `--segment-seconds` for keyframe-aligned segmented processing
+  with atomic JSON checkpoints and lossless concat + untouched stream muxing.
+- Add `npu-sr batch` keeping warm NPU sessions alive across same-resolution photos
+  (**10.36 full 4K JPEGs/sec** end-to-end including disk IO; 1 session created for
+  10 photos).
+
 ## 1.0.0 — 2026-10-05
 
 - Fresh ARM64 installed-wheel validation: three actual 682-second processing
