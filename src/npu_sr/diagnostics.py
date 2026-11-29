@@ -4,6 +4,7 @@ import json
 import platform
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -12,10 +13,58 @@ from .model import MODEL_NAME, validate_model
 from .qnn import ensure_qnn, platform_problem
 from .utils import load_ort, software_versions
 
+_COMPUTE_ACCELERATOR_CLASS = (
+    r"SYSTEM\CurrentControlSet\Control\Class\{f01a9d53-3ff6-48d2-9f97-c8a7004be10c}"
+)
 
+
+def _hardware_info_registry() -> dict[str, str]:
+    """Read processor name and Hexagon NPU driver directly from Windows Registry (<1 ms)."""
+    import winreg
+
+    result: dict[str, str] = {"processor": "unknown", "npu_driver": "unknown"}
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if isinstance(value, str) and value.strip():
+                result["processor"] = value.strip()
+    except OSError:
+        pass
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _COMPUTE_ACCELERATOR_CLASS) as class_key:
+            index = 0
+            while True:
+                try:
+                    subkey_name = winreg.EnumKey(class_key, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(class_key, subkey_name) as subkey:
+                        desc, _ = winreg.QueryValueEx(subkey, "DriverDesc")
+                        if isinstance(desc, str) and (
+                            "hexagon" in desc.lower() or "npu" in desc.lower()
+                        ):
+                            ver, _ = winreg.QueryValueEx(subkey, "DriverVersion")
+                            if isinstance(ver, str) and ver.strip():
+                                result["npu_driver"] = ver.strip()
+                                break
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return result
+
+
+@lru_cache(maxsize=1)
 def hardware_info() -> dict[str, Any]:
     result: dict[str, Any] = {"processor": "unknown", "npu_driver": "unknown"}
     if sys.platform != "win32":
+        return result
+    result.update(_hardware_info_registry())
+    if result["processor"] != "unknown" and result["npu_driver"] != "unknown":
         return result
     command = (
         "$cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1).Name; "
@@ -31,7 +80,10 @@ def hardware_info() -> dict[str, Any]:
             timeout=10,
             check=True,
         )
-        result.update(json.loads(completed.stdout))
+        fallback = json.loads(completed.stdout)
+        for key in ("processor", "npu_driver"):
+            if result[key] == "unknown" and fallback.get(key):
+                result[key] = fallback[key]
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
     return result

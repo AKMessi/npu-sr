@@ -29,34 +29,36 @@ log = logging.getLogger(__name__)
 RESOLUTIONS = [(256, 160), (640, 360), (960, 540), (1280, 720), (1920, 1080)]
 
 
-def environment() -> dict:
+def environment(*, include_git: bool = True) -> dict:
     """Only software/hardware classes and versions; no hostname, serial or user paths."""
-    try:
-        commit = (
-            subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            ).stdout.strip()
-            or None
-        )
-        dirty = (
-            bool(
+    commit, dirty = None, None
+    if include_git:
+        try:
+            commit = (
                 subprocess.run(
-                    ["git", "status", "--porcelain"],
+                    ["git", "rev-parse", "HEAD"],
                     capture_output=True,
                     text=True,
                     check=False,
                     timeout=5,
                 ).stdout.strip()
+                or None
             )
-            if commit
-            else None
-        )
-    except (OSError, subprocess.SubprocessError):
-        commit, dirty = None, None
+            dirty = (
+                bool(
+                    subprocess.run(
+                        ["git", "status", "--porcelain"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=5,
+                    ).stdout.strip()
+                )
+                if commit
+                else None
+            )
+        except (OSError, subprocess.SubprocessError):
+            commit, dirty = None, None
     digest = hashlib.sha256()
     for path in sorted(Path(__file__).parent.glob("*.py")):
         digest.update(path.name.encode())

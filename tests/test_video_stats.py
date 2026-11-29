@@ -183,3 +183,55 @@ def test_image_quality_gate_rejects_quality_collapse_and_cpu_fallback():
     rows[0]["metrics"]["psnr_y_db"] = 31
     rows[0]["evidence"]["executed_kernel_counts"]["CPUExecutionProvider"] = 1
     assert not image_quality_acceptance({"results": rows})["passed"]
+
+
+def test_resource_summary_aggregates_accelerator_telemetry():
+    from npu_sr.video_stats import resource_summary
+
+    samples = [
+        {
+            "elapsed_seconds": 1.0,
+            "processes": {"python": {"working_set_bytes": 100_000_000, "cpu_seconds": 0.5}},
+            "accelerators": {"npu_percent": 80.0, "decode_percent": 10.0, "encode_percent": 40.0},
+        },
+        {
+            "elapsed_seconds": 2.0,
+            "processes": {"python": {"working_set_bytes": 110_000_000, "cpu_seconds": 1.2}},
+            "accelerators": {"npu_percent": 100.0, "decode_percent": 20.0, "encode_percent": 60.0},
+        },
+    ]
+    summary = resource_summary(samples)
+    assert summary["accelerators"]["npu_percent"] == {"mean": 90.0, "peak": 100.0}
+    assert summary["accelerators"]["decode_percent"] == {"mean": 15.0, "peak": 20.0}
+    assert summary["accelerators"]["encode_percent"] == {"mean": 50.0, "peak": 60.0}
+
+
+def test_progress_renders_eta_and_hardware_telemetry():
+    import io
+
+    from npu_sr.progress import VideoProgress
+
+    buf = io.StringIO()
+    prog = VideoProgress(buf)
+    prog.initialize(
+        {
+            "source_frames": 300,
+            "input": {
+                "resolution": [960, 540],
+                "frame_rate": "30",
+                "duration_seconds": 10.0,
+                "codec": "h264",
+            },
+            "output_resolution": [1920, 1080],
+            "codec": "av1",
+            "model": "quicksrnet-small-y-x2",
+            "backend": "Qualcomm QNN / Hexagon NPU",
+            "codec_evidence": {},
+        }
+    )
+    prog.update_telemetry({"npu_percent": 94.0, "encode_percent": 52.0}, 256 * 1024 * 1024)
+    prog.started -= 2.0
+    prog.last_print -= 3.0
+    prog(150)
+    out = buf.getvalue()
+    assert "ETA 2s" in out and "NPU 94%" in out and "Enc 52%" in out and "RAM 256 MiB" in out

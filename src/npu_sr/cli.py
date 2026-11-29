@@ -471,7 +471,16 @@ def _video(args: argparse.Namespace) -> int:
             )
     settings = settings_for_preset(
         preset,
-        {key: getattr(args, key) for key in VideoSettings.__dataclass_fields__ if key != "preset"},
+        {
+            key: getattr(args, key)
+            for key in VideoSettings.__dataclass_fields__
+            if key not in {"preset", "include_audit_hashes"}
+        }
+        | (
+            {"include_audit_hashes": bool(args.json)}
+            if args.command == "video"
+            else {"include_audit_hashes": True}
+        ),
     )
     model = resolve_model(settings.model)
     protected = [args.input, args.output, model, model.with_suffix(".json"), settings.ffmpeg]
@@ -529,8 +538,21 @@ def _video(args: argparse.Namespace) -> int:
         print(f"{kind.title()}:      {evidence['method']}")
         if args.verbose:
             print(evidence)
+    print(f"Startup:     {report['startup_ms']:.0f} ms (NPU/session + codec probes)")
     print(f"Streaming:   {report['end_to_end_fps']:.1f} FPS (decode through encode flush)")
     print(f"Including setup/audit: {report['whole_command_fps']:.1f} FPS (function scope)")
+    accel = report.get("resources", {}).get("accelerators")
+    if isinstance(accel, dict) and accel:
+        parts = []
+        if "npu_percent" in accel:
+            npu = accel["npu_percent"]
+            parts.append(f"NPU {npu['mean']:.0f}% avg ({npu['peak']:.0f}% peak)")
+        if "decode_percent" in accel and accel["decode_percent"]["peak"] > 0:
+            parts.append(f"Decode {accel['decode_percent']['mean']:.0f}%")
+        if "encode_percent" in accel and accel["encode_percent"]["peak"] > 0:
+            parts.append(f"Encode {accel['encode_percent']['mean']:.0f}%")
+        if parts:
+            print(f"Hardware:    {' | '.join(parts)}")
     print(f"Audit:       {'full decoded frames' if report['verify_full'] else 'packet timeline'}")
     print(f"Validation:  {report['output_validation_seconds']:.1f} s (after codec processing)")
     print(f"Elapsed:     {report['total_seconds']:.1f} s (including startup and validation)")
