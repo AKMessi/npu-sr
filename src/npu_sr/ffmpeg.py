@@ -542,9 +542,10 @@ class PipeProcess:
                 stream.close()
 
 
-def read_frame(stream: BinaryIO, size: int) -> bytearray | None:
+def read_frame(stream: BinaryIO, size: int, buffer: bytearray | None = None) -> bytearray | None:
     """Read exactly one frame even when a pipe returns partial chunks (zero extra copy)."""
-    buffer = bytearray(size)
+    if buffer is None:
+        buffer = bytearray(size)
     view = memoryview(buffer)
     offset = 0
     while offset < size:

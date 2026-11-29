@@ -33,6 +33,15 @@ class ModelSpec:
     opset: int = 13
     precision: str = "float32 (QNN HTP uses float16 math)"
     input_channels: int = 1
+    output_channels: int | None = None
+    quantized: bool = False
+    category: str = "legacy"
+
+    @property
+    def out_channels(self) -> int:
+        if self.output_channels is not None:
+            return self.output_channels
+        return 3 if self.color_space == "rgb" else 1
 
     @property
     def input_shape(self) -> list[int]:
@@ -44,7 +53,12 @@ class ModelSpec:
 
     @property
     def output_shape(self) -> list[int]:
-        return [1, 1, self.input_shape[2] * self.scale, self.input_shape[3] * self.scale]
+        return [
+            1,
+            self.out_channels,
+            self.input_shape[2] * self.scale,
+            self.input_shape[3] * self.scale,
+        ]
 
     @property
     def version(self) -> str:
@@ -67,9 +81,124 @@ MODELS = {
         ModelSpec("fsrcnn-small-x2", "FSRCNN-small"),
         ModelSpec("fsrcnn-x2", "FSRCNN", halo=6),
         ModelSpec("lapsrn-x2", "LapSRN", halo=12),
-        ModelSpec("dncnn-25", "DnCNN", task="denoise", scale=1, halo=17, license="MIT"),
-        ModelSpec("quicksrnet-small-y-x2", "QuickSRNet-small", license="BSD-3-Clause"),
-        ModelSpec("quicksrnet-medium-y-x2", "QuickSRNet-medium", halo=7, license="BSD-3-Clause"),
+        ModelSpec(
+            "dncnn-25", "DnCNN", task="denoise", scale=1, halo=17, license="MIT", category="denoise"
+        ),
+        ModelSpec(
+            "quicksrnet-small-y-x2",
+            "QuickSRNet-small",
+            license="BSD-3-Clause",
+            category="realtime",
+        ),
+        ModelSpec(
+            "quicksrnet-medium-y-x2",
+            "QuickSRNet-medium",
+            halo=7,
+            license="BSD-3-Clause",
+            category="quality",
+        ),
+        ModelSpec(
+            "quicksrnet-small-rgb-x2",
+            "QuickSRNet-small-rgb-x2",
+            halo=4,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="fast",
+        ),
+        ModelSpec(
+            "quicksrnet-small-rgb-x2-int8",
+            "QuickSRNet-small-rgb-x2-int8",
+            halo=4,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            precision="int8 (AIMET QAT W8A8)",
+            input_channels=3,
+            output_channels=3,
+            quantized=True,
+            category="turbo",
+        ),
+        ModelSpec(
+            "quicksrnet-medium-rgb-x2",
+            "QuickSRNet-medium-rgb-x2",
+            halo=7,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="balanced",
+        ),
+        ModelSpec(
+            "quicksrnet-medium-rgb-x2-int8",
+            "QuickSRNet-medium-rgb-x2-int8",
+            halo=7,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            precision="int8 (AIMET QAT W8A8)",
+            input_channels=3,
+            output_channels=3,
+            quantized=True,
+            category="fast",
+        ),
+        ModelSpec(
+            "quicksrnet-large-rgb-x2",
+            "QuickSRNet-large-rgb-x2",
+            halo=13,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="quality",
+        ),
+        ModelSpec(
+            "quicksrnet-medium-rgb-x4",
+            "QuickSRNet-medium-rgb-x4",
+            scale=4,
+            core=128,
+            halo=7,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="4x",
+        ),
+        ModelSpec(
+            "quicksrnet-large-rgb-x4",
+            "QuickSRNet-large-rgb-x4",
+            scale=4,
+            core=128,
+            halo=13,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="4x",
+        ),
+        ModelSpec(
+            "realesr-animevideov3-x4",
+            "SRVGGNetCompact-anime-x4",
+            scale=4,
+            core=128,
+            halo=16,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="anime",
+        ),
+        ModelSpec(
+            "realesr-general-x4v3",
+            "SRVGGNetCompact-general-x4",
+            scale=4,
+            core=128,
+            halo=16,
+            license="BSD-3-Clause",
+            color_space="rgb",
+            input_channels=3,
+            output_channels=3,
+            category="restore",
+        ),
     )
 }
 

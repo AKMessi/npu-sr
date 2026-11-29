@@ -50,20 +50,43 @@ Exact source SHA256 values and download URLs are in
 Parameters are not retrained. Original and exported weights remain ignored;
 their model licenses apply independently of this repository's MIT code license.
 
-## QuickSRNet candidate checkpoints and adaptation
+## QuickSRNet checkpoints and native RGB / INT8 QAT exports
 
-- Qualcomm AIMET Model Zoo / AI Hub Models, QuickSRNet small and medium x2.
+- Qualcomm AIMET Model Zoo / AI Hub Models, QuickSRNet small, medium, and large
+  (2x and 4x FP32 checkpoints plus official AIMET QAT INT8 checkpoints and
+  per-channel `.encodings`).
 - Model license: [BSD 3-Clause](licenses/AIMET-MODEL-ZOO-BSD-3-CLAUSE.txt),
   confirmed by the official AI Hub model manifest. License/source reference:
   AIMET Model Zoo revision `1bd2bf5b17cdda9251437c444009b29e1a25054b`.
 - Checkpoints: official `quic/aimet-model-zoo` release
   `phase_2_january_artifacts`; URLs and pinned hashes are in `acquire_models.py`.
-- Changes: fixed NCHW ONNX export, sum the first convolution's RGB input weights
-  to evaluate neutral repeated-Y input, retain every Clip, mix clipped RGB output
-  phases with Rec.601 luminance coefficients, then pixel shuffle. These luminance
-  adaptations are not the original RGB model and do not inherit its published scores.
+- Luminance variants (`quicksrnet-small-y-x2`, `quicksrnet-medium-y-x2`): sum
+  the first convolution's RGB input weights to evaluate neutral repeated-Y
+  input, retain every Clip, mix clipped RGB output phases with Rec.601 luminance
+  coefficients, then pixel shuffle.
+- Native RGB variants (`quicksrnet-*-rgb-x2`, `quicksrnet-*-rgb-x4`): export
+  exact 3-channel RGB graphs (including the Large anchor residual skip) with
+  equivalent CRD-to-DCR `DepthToSpace` channel permutation for Hexagon HTP.
+- AIMET QAT INT8 variants (`quicksrnet-small-rgb-x2-int8`,
+  `quicksrnet-medium-rgb-x2-int8`): reconstruct QDQ W8A8 ONNX graphs from the
+  official QAT weights, per-channel `.encodings`, and QuickSRNet's analytical
+  `[0, 1]` `Hardtanh` activation range (`uint8`, scale `1/255`, zero-point `0`).
 - No retraining. Checkpoints, exported weights and optimizer metadata are not shipped.
   Acquisition verifies SHA256 before an allowlisted, inert checkpoint reader runs.
+
+## Real-ESRGAN Compact v3 (`SRVGGNetCompact`) checkpoints
+
+- Author/upstream: Xintao Wang et al., [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN),
+  release `v0.2.5.0`.
+- Works: `realesr-animevideov3.pth` (16-conv 4x anime/video restoration),
+  `realesr-general-x4v3.pth` (32-conv 4x general blind restoration), and
+  `realesr-general-wdn-x4v3.pth` (optional DNI denoise interpolation partner).
+- License: [BSD 3-Clause](licenses/REAL-ESRGAN-BSD-3-CLAUSE.txt).
+- Exact URLs and pinned SHA256 digests are in `src/npu_sr/acquire_models.py`.
+- Changes: static NCHW ONNX export via allowlisted pure-NumPy checkpoint reader,
+  equivalent CRD-to-DCR `DepthToSpace` channel permutation, and optional linear
+  DNI weight interpolation (`--denoise-strength`). No retraining; weights are
+  never distributed in this repository.
 
 ## Expanded video corpus
 

@@ -15,8 +15,10 @@ from onnx import TensorProto, helper, numpy_helper
 from .model import ModelSpec
 
 _UNSAFE_RESIZE_OPS = {"Reshape", "Slice", "ConstantOfShape", "Expand"}
-_LIGHTWEIGHT_MAX_PIXELS = 1920 * 1080  # Full-frame up to 1080p->4K on Hexagon HTP
-_HEAVY_MAX_PIXELS = 960 * 540  # Tile large inputs for deep (>10 layer) models
+_LIGHTWEIGHT_2X_MAX_PIXELS = 1920 * 1080  # Full-frame up to 1080p->4K on Hexagon HTP
+_HEAVY_2X_MAX_PIXELS = 960 * 540  # Full-frame up to 540p->1080p for deep 64-ch models
+_LIGHTWEIGHT_4X_MAX_PIXELS = 960 * 540  # Full-frame up to 540p->4K for 32-ch 4x models
+_HEAVY_4X_MAX_PIXELS = 640 * 360  # Full-frame up to 360p->1440p for deep 64-ch 4x models
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,13 @@ def plan_nhwc_geometry(width: int, height: int, spec: ModelSpec) -> TilePlan:
     """Choose full-frame NHWC when VTCM-efficient, else clean large NHWC tiles."""
     if width <= 0 or height <= 0:
         raise ValueError("Dimensions must be positive")
-    max_pixels = _HEAVY_MAX_PIXELS if spec.halo >= 12 else _LIGHTWEIGHT_MAX_PIXELS
+    heavy = spec.halo >= 12
+    if spec.scale >= 4:
+        max_pixels = _HEAVY_4X_MAX_PIXELS if heavy else _LIGHTWEIGHT_4X_MAX_PIXELS
+        target = 320 if heavy else 480
+    else:
+        max_pixels = _HEAVY_2X_MAX_PIXELS if heavy else _LIGHTWEIGHT_2X_MAX_PIXELS
+        target = 512 if heavy else 640
     if width * height <= max_pixels:
         return TilePlan(
             full_frame=True,
@@ -47,8 +55,7 @@ def plan_nhwc_geometry(width: int, height: int, spec: ModelSpec) -> TilePlan:
             halo=0,
             tile_count=1,
         )
-    # Choose tile cores that divide cleanly or stay near 512x512 / 640x540 to minimize padding.
-    target = 512 if spec.halo >= 12 else 640
+    # Choose tile cores that divide cleanly or stay near target to minimize padding.
     cols = max(1, (width + target - 1) // target)
     rows = max(1, (height + target - 1) // target)
     core_w = ((width + cols - 1) // cols + 1) & ~1
@@ -92,10 +99,11 @@ def derived_graph_key(
     limited_range: bool,
     channels: int,
     scale: int,
+    quantized: bool = False,
 ) -> str:
     payload = (
-        f"nhwc-v1:{source_sha256}:{tile_height}x{tile_width}x{channels}"
-        f":scale={scale}:io={io_dtype}:limited={int(limited_range)}"
+        f"nhwc-v2:{source_sha256}:{tile_height}x{tile_width}x{channels}"
+        f":scale={scale}:io={io_dtype}:limited={int(limited_range)}:q={int(quantized)}"
     )
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
@@ -115,11 +123,12 @@ def build_nhwc_onnx(
 
     Preserves exact model weights and adds boundary DequantizeLinear/Clip/Transpose/
     QuantizeLinear nodes so QNN HTP executes in native NHWC without CPU float copies.
+    Supports both FP16 and AIMET QAT W8A8 INT8 graphs (1-ch luminance or 3-ch RGB).
     """
     if io_dtype not in {"uint8", "float32"}:
         raise ValueError(f"Unsupported io_dtype: {io_dtype}")
     channels = spec.input_channels
-    out_channels = 3 if spec.color_space == "rgb" else 1
+    out_channels = spec.out_channels
     key = derived_graph_key(
         source_sha256,
         tile_height,
@@ -128,6 +137,7 @@ def build_nhwc_onnx(
         limited_range=limited_range,
         channels=channels,
         scale=spec.scale,
+        quantized=spec.quantized,
     )
     target_dir = cache_dir / "derived"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -141,13 +151,30 @@ def build_nhwc_onnx(
     inner_in = "__npusr_inner_in_nchw"
     inner_out = "__npusr_inner_out_nchw"
 
+    # For QAT INT8 graphs with full-range uint8 input, strip redundant entry Q->DQ so the
+    # boundary DequantizeLinear(1/255, 0) feeds directly into Transpose -> Conv QDQ.
+    skip_nodes = 0
+    replaced_in_name = orig_in
+    if (
+        spec.quantized
+        and io_dtype == "uint8"
+        and not limited_range
+        and len(base.graph.node) >= 2
+        and base.graph.node[0].op_type == "QuantizeLinear"
+        and base.graph.node[1].op_type == "DequantizeLinear"
+        and base.graph.node[0].input[0] == orig_in
+        and base.graph.node[1].input[0] == base.graph.node[0].output[0]
+    ):
+        skip_nodes = 2
+        replaced_in_name = base.graph.node[1].output[0]
+
     # Rewrite references to original graph input/output names inside the core graph.
     core_nodes = []
-    for node in base.graph.node:
+    for node in base.graph.node[skip_nodes:]:
         cloned = onnx.NodeProto()
         cloned.CopyFrom(node)
         for i, name in enumerate(cloned.input):
-            if name == orig_in:
+            if name == replaced_in_name:
                 cloned.input[i] = inner_in
         for i, name in enumerate(cloned.output):
             if name == orig_out:
@@ -189,18 +216,27 @@ def build_nhwc_onnx(
         else:
             trans_in = "__npusr_in_dq"
         pre_nodes.append(helper.make_node("Transpose", [trans_in], [inner_in], perm=[0, 3, 1, 2]))
-        post_nodes.append(
-            helper.make_node(
-                "Clip",
-                [inner_out, "__npusr_clip_min", "__npusr_clip_max"],
-                ["__npusr_out_clamped"],
+        if spec.quantized and not limited_range:
+            # QAT output is already dequantized from uint8 [0, 1]; skip extra float Clip.
+            post_nodes.append(
+                helper.make_node("Transpose", [inner_out], ["__npusr_out_nhwc"], perm=[0, 2, 3, 1])
             )
-        )
-        post_nodes.append(
-            helper.make_node(
-                "Transpose", ["__npusr_out_clamped"], ["__npusr_out_nhwc"], perm=[0, 2, 3, 1]
+        else:
+            post_nodes.append(
+                helper.make_node(
+                    "Clip",
+                    [inner_out, "__npusr_clip_min", "__npusr_clip_max"],
+                    ["__npusr_out_clamped"],
+                )
             )
-        )
+            post_nodes.append(
+                helper.make_node(
+                    "Transpose",
+                    ["__npusr_out_clamped"],
+                    ["__npusr_out_nhwc"],
+                    perm=[0, 2, 3, 1],
+                )
+            )
         post_nodes.append(
             helper.make_node(
                 "QuantizeLinear",

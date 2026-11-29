@@ -1,9 +1,10 @@
-"""Deterministic luminance SR, bicubic chroma/alpha, and fixed-shape tile stitching."""
+"""Deterministic luminance & native RGB SR, fast NHWC uint8-IO, and tile stitching."""
 
 import os
 import tempfile
 import warnings
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -13,7 +14,8 @@ import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .errors import SRException
-from .model import MODELS, ModelSpec
+from .fast_graph import TilePlan
+from .model import MODELS, ModelSpec, manifest_spec, validate_model
 
 if TYPE_CHECKING:
     from .runtime import Runtime
@@ -232,3 +234,301 @@ def save_image(image: Image.Image, path: Path) -> None:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def create_image_runtime(
+    model_file: Path,
+    device: str,
+    image_size: tuple[int, int],
+    *,
+    verbose: bool = False,
+    cache_dir: Path | None = None,
+    performance_mode: str = "burst",
+) -> tuple["Runtime", TilePlan | None]:
+    """Build an NHWC uint8-I/O Runtime for NPU image inference, falling back cleanly if needed."""
+    from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
+    from .runtime import Runtime
+
+    manifest = validate_model(model_file)
+    spec = manifest_spec(manifest)
+    if spec.input_channels not in {1, 3}:
+        raise SRException("Temporal models require the NV12 video pipeline, not a still image.")
+
+    effective_cache = cache_dir
+    if effective_cache is None and device != "cpu":
+        root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache"))
+        effective_cache = root / "npu-sr" / "contexts"
+
+    width, height = image_size
+    if device in {"npu", "auto"} and can_specialize_nhwc(model_file):
+        plan = plan_nhwc_geometry(width, height, spec)
+        graph_cache_root = effective_cache or (
+            Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
+        )
+        derived_graph, derived_key = build_nhwc_onnx(
+            model_file,
+            manifest["sha256"],
+            spec,
+            plan.tile_height,
+            plan.tile_width,
+            graph_cache_root,
+            io_dtype="uint8",
+            limited_range=False,
+        )
+        in_shape = [1, plan.tile_height, plan.tile_width, spec.input_channels]
+        out_shape = [
+            1,
+            plan.tile_height * spec.scale,
+            plan.tile_width * spec.scale,
+            spec.out_channels,
+        ]
+        runtime = Runtime(
+            model_file,
+            device,
+            verbose,
+            effective_cache,
+            performance_mode,
+            override_graph=derived_graph,
+            input_shape=in_shape,
+            output_shape=out_shape,
+            io_dtype="uint8",
+            layout="nhwc",
+            graph_key=derived_key,
+        )
+        if runtime.backend == "npu":
+            return runtime, plan
+        # Auto fell back to CPU: rebuild standard CPU runtime on original float32 graph.
+        return Runtime(model_file, "cpu", verbose, effective_cache), None
+
+    return Runtime(model_file, device, verbose, effective_cache, performance_mode), None
+
+
+def stitch_tile_feathered(
+    out_hwc: np.ndarray,
+    tile_hwc: np.ndarray,
+    y0: int,
+    x0: int,
+    kept_h: int,
+    kept_w: int,
+    border: int,
+    feather: int,
+) -> None:
+    """Copy a tile's valid core and linearly feather its left/top seams across valid halo pixels."""
+    out_hwc[y0 : y0 + kept_h, x0 : x0 + kept_w] = tile_hwc[
+        border : border + kept_h, border : border + kept_w
+    ]
+    if feather <= 0:
+        return
+    if x0 > 0:
+        fw = min(feather, x0, border)
+        wx = (np.arange(1, fw + 1, dtype=np.float32) / (fw + 1)).reshape(1, fw, 1)
+        left_prev = out_hwc[y0 : y0 + kept_h, x0 - fw : x0].astype(np.float32)
+        left_curr = tile_hwc[border : border + kept_h, border - fw : border].astype(np.float32)
+        out_hwc[y0 : y0 + kept_h, x0 - fw : x0] = np.rint(
+            left_prev * (1.0 - wx) + left_curr * wx
+        ).astype(np.uint8)
+    if y0 > 0:
+        fh = min(feather, y0, border)
+        wy = (np.arange(1, fh + 1, dtype=np.float32) / (fh + 1)).reshape(fh, 1, 1)
+        top_prev = out_hwc[y0 - fh : y0, x0 : x0 + kept_w].astype(np.float32)
+        top_curr = tile_hwc[border - fh : border, border : border + kept_w].astype(np.float32)
+        out_hwc[y0 - fh : y0, x0 : x0 + kept_w] = np.rint(
+            top_prev * (1.0 - wy) + top_curr * wy
+        ).astype(np.uint8)
+
+
+def _run_nhwc_u8_tiles(
+    src_hwc: np.ndarray,
+    runtime: "Runtime",
+    plan: TilePlan,
+    timings: dict[str, float],
+) -> np.ndarray:
+    """Execute full-frame or edge-padded NHWC uint8 inference directly into an output array."""
+    height, width, channels = src_hwc.shape
+    scale = runtime.spec.scale
+    out_channels = runtime.spec.out_channels
+    out_hwc = np.empty((height * scale, width * scale, out_channels), dtype=np.uint8)
+    if plan.full_frame:
+        in_view = np.ascontiguousarray(src_hwc).reshape(1, height, width, channels)
+        out_view = out_hwc.reshape(1, height * scale, width * scale, out_channels)
+        t0 = perf_counter()
+        runtime.run_into(in_view, out_view)
+        timings["tile_extraction_ms"] = 0.0
+        timings["inference_ms"] = (perf_counter() - t0) * 1000
+        timings["stitching_ms"] = 0.0
+        return out_hwc
+
+    halo = plan.halo
+    bottom = halo + (-height % plan.core_height)
+    right = halo + (-width % plan.core_width)
+    padded = np.pad(src_hwc, ((halo, bottom), (halo, right), (0, 0)), mode="edge")
+    tile_in = np.empty((1, plan.tile_height, plan.tile_width, channels), dtype=np.uint8)
+    tile_out = np.empty(
+        (1, plan.tile_height * scale, plan.tile_width * scale, out_channels), dtype=np.uint8
+    )
+    border = halo * scale
+    feather = min(4 * scale, border)
+    ext_s, inf_s, stitch_s = 0.0, 0.0, 0.0
+    for top in range(0, height, plan.core_height):
+        for left in range(0, width, plan.core_width):
+            t0 = perf_counter()
+            tile_in[0] = padded[top : top + plan.tile_height, left : left + plan.tile_width]
+            ext_s += perf_counter() - t0
+            t0 = perf_counter()
+            runtime.run_into(tile_in, tile_out)
+            inf_s += perf_counter() - t0
+            t0 = perf_counter()
+            kept_h = min(plan.core_height, height - top) * scale
+            kept_w = min(plan.core_width, width - left) * scale
+            stitch_tile_feathered(
+                out_hwc,
+                tile_out[0],
+                top * scale,
+                left * scale,
+                kept_h,
+                kept_w,
+                border,
+                feather,
+            )
+            stitch_s += perf_counter() - t0
+    timings["tile_extraction_ms"] = ext_s * 1000
+    timings["inference_ms"] = inf_s * 1000
+    timings["stitching_ms"] = stitch_s * 1000
+    return out_hwc
+
+
+def _enhance_rgb_float(
+    rgb: Image.Image, runtime: "Runtime", timings: dict[str, float]
+) -> Image.Image:
+    """NCHW float32 tiled RGB inference for CPU/GPU backends."""
+    spec = runtime.spec
+    width, height = rgb.size
+    scale = spec.scale
+    t0 = perf_counter()
+    arr = np.asarray(rgb, dtype=np.float32).transpose(2, 0, 1) / 255.0
+    bottom = spec.halo + (-height % spec.height)
+    right = spec.halo + (-width % spec.core)
+    padded = np.pad(arr, ((0, 0), (spec.halo, bottom), (spec.halo, right)), mode="edge")
+    tile_h, tile_w = spec.input_shape[2:]
+    tile_buf = np.empty(spec.input_shape, dtype=np.float32)
+    output = np.empty((3, height * scale, width * scale), dtype=np.float32)
+    timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
+
+    ext_s, inf_s, stitch_s = 0.0, 0.0, 0.0
+    border = spec.halo * scale
+    for top in range(0, height, spec.height):
+        for left in range(0, width, spec.core):
+            t1 = perf_counter()
+            tile_buf[0] = padded[:, top : top + tile_h, left : left + tile_w]
+            ext_s += perf_counter() - t1
+            t1 = perf_counter()
+            tile = runtime.run(tile_buf)[0]
+            inf_s += perf_counter() - t1
+            t1 = perf_counter()
+            kept_h = min(spec.height, height - top) * scale
+            kept_w = min(spec.core, width - left) * scale
+            output[:, top * scale : top * scale + kept_h, left * scale : left * scale + kept_w] = (
+                tile[:, border : border + kept_h, border : border + kept_w]
+            )
+            stitch_s += perf_counter() - t1
+    timings["tile_extraction_ms"] = ext_s * 1000
+    timings["inference_ms"] = inf_s * 1000
+    timings["stitching_ms"] = stitch_s * 1000
+
+    t0 = perf_counter()
+    if not np.isfinite(output).all():
+        raise SRException("Invalid RGB model output values.")
+    np.clip(output, 0.0, 1.0, out=output)
+    output *= 255.0
+    np.rint(output, out=output)
+    pixels = np.ascontiguousarray(output.transpose(1, 2, 0), dtype=np.uint8)
+    result = Image.fromarray(pixels)
+    timings["postprocessing_ms"] = (perf_counter() - t0) * 1000
+    return result
+
+
+def enhance_image(
+    image: Image.Image,
+    runtime: "Runtime",
+    *,
+    fast_plan: TilePlan | None = None,
+    timings: dict[str, float] | None = None,
+) -> tuple[Image.Image, int]:
+    """Enhance a PIL image using the fastest verified path for its model and backend.
+
+    Returns (enhanced_image, tile_count) and populates timings when supplied.
+    """
+    spec = runtime.spec
+    if spec.input_channels not in {1, 3}:
+        raise SRException("Temporal models require the NV12 video pipeline, not a still image.")
+    local_timings: dict[str, float] = {}
+    alpha = image.getchannel("A") if "A" in image.getbands() else None
+    rgb = image.convert("RGB")
+    width, height = rgb.size
+    out_size = (width * spec.scale, height * spec.scale)
+
+    if spec.color_space == "rgb":
+        if runtime.io_dtype == "uint8" and runtime.layout == "nhwc" and fast_plan is not None:
+            t0 = perf_counter()
+            rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
+            local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
+            out_hwc = _run_nhwc_u8_tiles(rgb_u8, runtime, fast_plan, local_timings)
+            t0 = perf_counter()
+            result = Image.fromarray(out_hwc)
+            if alpha is not None:
+                result.putalpha(
+                    alpha.resize(out_size, Image.Resampling.BICUBIC) if spec.scale != 1 else alpha
+                )
+            local_timings["postprocessing_ms"] = (perf_counter() - t0) * 1000
+            tile_count = fast_plan.tile_count
+        else:
+            result = _enhance_rgb_float(rgb, runtime, local_timings)
+            if alpha is not None:
+                t0 = perf_counter()
+                result.putalpha(
+                    alpha.resize(out_size, Image.Resampling.BICUBIC) if spec.scale != 1 else alpha
+                )
+                local_timings["postprocessing_ms"] += (perf_counter() - t0) * 1000
+            tile_count = ((width + spec.core - 1) // spec.core) * (
+                (height + spec.height - 1) // spec.height
+            )
+    elif runtime.io_dtype == "uint8" and runtime.layout == "nhwc" and fast_plan is not None:
+        # Fast C/NEON Pillow BT.601 YCbCr + parallel Cb/Cr bicubic overlapped with Hexagon NPU Y!
+        t0 = perf_counter()
+        y_img, cb_img, cr_img = rgb.convert("YCbCr").split()
+        y_u8 = np.asarray(y_img, dtype=np.uint8)[:, :, None]
+        local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
+        if spec.scale != 1:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                fut_cb = pool.submit(cb_img.resize, out_size, Image.Resampling.BICUBIC)
+                fut_cr = pool.submit(cr_img.resize, out_size, Image.Resampling.BICUBIC)
+                out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings)[:, :, 0]
+                t0 = perf_counter()
+                cb_hr = fut_cb.result()
+                cr_hr = fut_cr.result()
+        else:
+            out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings)[:, :, 0]
+            t0 = perf_counter()
+            cb_hr, cr_hr = cb_img, cr_img
+        result = Image.merge("YCbCr", (Image.fromarray(out_y, mode="L"), cb_hr, cr_hr)).convert(
+            "RGB"
+        )
+        if alpha is not None:
+            result.putalpha(
+                alpha.resize(out_size, Image.Resampling.BICUBIC) if spec.scale != 1 else alpha
+            )
+        local_timings["postprocessing_ms"] = (perf_counter() - t0) * 1000
+        tile_count = fast_plan.tile_count
+    else:
+        t0 = perf_counter()
+        prepared = preprocess(image, spec)
+        local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
+        y, _ = infer_y(prepared, runtime, local_timings)
+        t0 = perf_counter()
+        result = postprocess(y, prepared)
+        local_timings["postprocessing_ms"] = (perf_counter() - t0) * 1000
+        tile_count = prepared.tile_count
+
+    if timings is not None:
+        timings.update(local_timings)
+    return result, tile_count

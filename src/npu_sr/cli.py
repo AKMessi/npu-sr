@@ -50,7 +50,7 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("--ffmpeg", type=Path)
     setup.add_argument("--json", type=Path)
     setup.add_argument("--verbose", action="store_true")
-    upscale = commands.add_parser("upscale", help="Create a 2x image")
+    upscale = commands.add_parser("upscale", help="Upscale an image (2x or 4x)")
     denoise = commands.add_parser("denoise", help="Clean luminance Gaussian noise (sigma 25/255)")
     models = commands.add_parser("models", help="List, inspect or download a model")
     models.add_argument("action", choices=["list", "info", "download"])
@@ -75,6 +75,11 @@ def parser() -> argparse.ArgumentParser:
     for sub in (upscale, denoise):
         sub.add_argument("-o", "--output", type=Path, default=Path("output.png"))
         sub.add_argument("--comparison-dir", type=Path, help="Save original and enhanced PNGs")
+    upscale.add_argument(
+        "--denoise-strength",
+        type=float,
+        help="Real-ESRGAN General DNI denoise blend (0.0-1.0, for realesr-general-x4v3)",
+    )
     bench.add_argument("--runs", type=positive, default=30)
     bench.add_argument("--warmups", type=positive, default=5)
     bench.add_argument("--json", type=Path)
@@ -103,7 +108,7 @@ def parser() -> argparse.ArgumentParser:
     suite.add_argument("--cache-dir", type=Path, help="Local QNN compiled context cache")
     evaluate.add_argument("reference", type=Path)
     video = commands.add_parser(
-        "video", help="Stream 2x video through one persistent model session"
+        "video", help="Stream 2x/4x video through one persistent model session"
     )
     video.add_argument("input", type=Path)
     video.add_argument("-o", "--output", type=Path, required=True)
@@ -127,7 +132,19 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Decode every frame again for a forensic timestamp/count audit (slower)",
     )
-    video.add_argument("--preset", choices=["quality", "balanced", "realtime"])
+    video.add_argument(
+        "--preset",
+        choices=[
+            "quality",
+            "balanced",
+            "realtime",
+            "turbo",
+            "rgb-quality",
+            "4x",
+            "anime",
+            "restore",
+        ],
+    )
     video.add_argument("--frame-format", choices=["rgb24", "nv12"])
     video.add_argument(
         "--npu-performance",
@@ -136,6 +153,11 @@ def parser() -> argparse.ArgumentParser:
     video.add_argument("--pipeline-depth", type=int, choices=range(5))
     video.add_argument(
         "--neural-strength", type=float, help="Fixed NV12 neural/bicubic blend (0 < x <= 1)"
+    )
+    video.add_argument(
+        "--denoise-strength",
+        type=float,
+        help="Real-ESRGAN General DNI denoise blend (0.0-1.0, for realesr-general-x4v3)",
     )
     video_bench = commands.add_parser(
         "benchmark-video",
@@ -264,32 +286,38 @@ def _protect_report(destination: Path | None, sources: list[Path | None]) -> Non
 
 
 def _upscale(args: argparse.Namespace) -> int:
-    from .image import infer_y, load_image, postprocess, preprocess, save_image
-    from .runtime import Runtime
+    from .image import create_image_runtime, enhance_image, load_image, save_image
 
     if args.input.resolve() == args.output.resolve():
         raise SRException(
             "Output must differ from input; the source image will not be overwritten."
         )
     started = perf_counter()
-    model = resolve_model(args.model, args.command)
+    denoise_strength = getattr(args, "denoise_strength", None)
+    if denoise_strength is not None:
+        if args.model != "realesr-general-x4v3":
+            raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
+        from .acquire_models import acquire_blended_general
+
+        model = acquire_blended_general(model_directory(), denoise_strength)
+    else:
+        model = resolve_model(args.model, args.command)
     _protect_report(args.output, [args.input, model, model.with_suffix(".json")])
-    runtime = Runtime(model, args.device, args.verbose, args.cache_dir)
+    phase_started = perf_counter()
+    image = load_image(args.input)
+    load_ms = (perf_counter() - phase_started) * 1000
+    runtime, fast_plan = create_image_runtime(
+        model, args.device, image.size, verbose=args.verbose, cache_dir=args.cache_dir
+    )
     if runtime.spec.task != args.command:
         raise SRException(
             f"Model {runtime.spec.identifier} is for {runtime.spec.task}, not {args.command}."
         )
-    phase_started = perf_counter()
-    image = load_image(args.input)
-    load_ms = (perf_counter() - phase_started) * 1000
-    phase_started = perf_counter()
-    prepared = preprocess(image, runtime.spec)
-    preprocessing_ms = (perf_counter() - phase_started) * 1000
     phases: dict[str, float] = {}
-    y, inference_ms = infer_y(prepared, runtime, phases)
-    phase_started = perf_counter()
-    output = postprocess(y, prepared)
-    postprocessing_ms = (perf_counter() - phase_started) * 1000
+    output, tile_count = enhance_image(image, runtime, fast_plan=fast_plan, timings=phases)
+    preprocessing_ms = phases.get("preprocessing_ms", 0.0)
+    inference_ms = phases.get("inference_ms", 0.0)
+    postprocessing_ms = phases.get("postprocessing_ms", 0.0)
     phase_started = perf_counter()
     save_image(output, args.output)
     save_ms = (perf_counter() - phase_started) * 1000
@@ -297,34 +325,32 @@ def _upscale(args: argparse.Namespace) -> int:
     if args.comparison_dir:
         from PIL import Image
 
-        original = prepared.rgb.copy()
-        if prepared.alpha is not None:
-            original.putalpha(prepared.alpha)
+        scale = runtime.spec.scale
         names = (
             ("original.png", "denoised.png")
             if args.command == "denoise"
-            else ("original.png", "bicubic_2x.png", "npu_sr_2x.png")
+            else ("original.png", f"bicubic_{scale}x.png", f"npu_sr_{scale}x.png")
         )
         paths = [args.comparison_dir / name for name in names]
         if any(path.resolve() == args.input.resolve() for path in paths):
             raise SRException("Comparison directory would overwrite the source image.")
         for path in paths:
             _protect_report(path, [args.input, model, model.with_suffix(".json")])
-        save_image(original, paths[0])
+        save_image(image, paths[0])
         if args.command == "upscale":
-            save_image(original.resize(output.size, Image.Resampling.BICUBIC), paths[1])
+            save_image(image.resize(output.size, Image.Resampling.BICUBIC), paths[1])
         save_image(output, paths[-1])
-    print(f"Input:      {prepared.size[0]} × {prepared.size[1]}")
+    print(f"Input:      {image.width} × {image.height}")
     print(f"Output:     {output.width} × {output.height}")
     print(f"Scale:      {runtime.spec.scale}×")
-    print(f"Model:      {runtime.spec.identifier}")
-    print(f"Backend:    {runtime.label}")
-    print(f"Inference:  {inference_ms:.1f} ms ({prepared.tile_count} tiles)")
+    print(f"Model:      {runtime.manifest['name']}")
+    print(f"Backend:    {runtime.label} ({runtime.layout.upper()} {runtime.io_dtype})")
+    print(f"Inference:  {inference_ms:.1f} ms ({tile_count} tiles)")
     print(f"Startup:    {runtime.startup_ms:.0f} ms (includes NPU proof when selected)")
     print(f"Load:       {load_ms:.1f} ms")
     print(f"Preprocess: {preprocessing_ms:.1f} ms")
-    print(f"Tile copy:  {phases['tile_extraction_ms']:.1f} ms")
-    print(f"Stitch:     {phases['stitching_ms']:.1f} ms")
+    print(f"Tile copy:  {phases.get('tile_extraction_ms', 0.0):.1f} ms")
+    print(f"Stitch:     {phases.get('stitching_ms', 0.0):.1f} ms")
     print(f"Postprocess:{postprocessing_ms:8.1f} ms")
     print(f"Save:       {save_ms:.1f} ms")
     print(f"Total:      {total_ms:.0f} ms (load through save, includes startup)")
@@ -370,25 +396,29 @@ def _benchmark(args: argparse.Namespace) -> int:
 def _evaluate(args: argparse.Namespace) -> int:
     from PIL import Image
 
-    from .evaluate import psnr
-    from .image import infer_y, load_image, postprocess, preprocess
-    from .runtime import Runtime
+    from .evaluate import psnr, quality_metrics
+    from .image import create_image_runtime, enhance_image, load_image
 
-    runtime = Runtime(resolve_model(args.model), args.device, args.verbose, args.cache_dir)
-    prepared = preprocess(load_image(args.input), runtime.spec)
+    source = load_image(args.input)
     reference = load_image(args.reference)
-    expected = (prepared.size[0] * 2, prepared.size[1] * 2)
+    runtime, fast_plan = create_image_runtime(
+        resolve_model(args.model),
+        args.device,
+        source.size,
+        verbose=args.verbose,
+        cache_dir=args.cache_dir,
+    )
+    scale = runtime.spec.scale
+    expected = (source.width * scale, source.height * scale)
     if reference.size != expected:
         raise SRException(
-            "Ground truth must be exactly 2x the input dimensions (after EXIF rotation)."
+            f"Ground truth must be exactly {scale}x the input dimensions (after EXIF rotation)."
         )
-    output = postprocess(infer_y(prepared, runtime)[0], prepared)
-    bicubic = prepared.rgb.resize(output.size, Image.Resampling.BICUBIC)
+    output, _ = enhance_image(source, runtime, fast_plan=fast_plan)
+    bicubic = source.convert("RGB").resize(output.size, Image.Resampling.BICUBIC)
     print(f"Backend: {runtime.label}")
     print(f"SR RGB PSNR:      {psnr(output, reference):.2f} dB")
     print(f"Bicubic RGB PSNR: {psnr(bicubic, reference):.2f} dB")
-    from .evaluate import quality_metrics
-
     print(f"SR luminance: {quality_metrics(output, reference)}")
     print(f"Bicubic luminance: {quality_metrics(bicubic, reference)}")
     return 0
@@ -401,9 +431,11 @@ def _models(args: argparse.Namespace) -> int:
 
     if args.action == "list":
         for spec in MODELS.values():
+            color = "RGB" if spec.color_space == "rgb" else "Y  "
+            prec = "INT8" if spec.quantized else "FP16"
             print(
-                f"{spec.identifier:<20} {spec.task:<8} {spec.scale}x  "
-                f"core={spec.core}  {spec.license}"
+                f"{spec.identifier:<29} {spec.task:<7} {spec.scale}x  "
+                f"{color} {prec}  {spec.category:<8} {spec.license}"
             )
         return 0
     if not args.identifier:
@@ -469,19 +501,22 @@ def _video(args: argparse.Namespace) -> int:
                 if platform_problem() is None and args.device not in {"cpu", "gpu"}
                 else "balanced"
             )
-    settings = settings_for_preset(
-        preset,
-        {
-            key: getattr(args, key)
-            for key in VideoSettings.__dataclass_fields__
-            if key not in {"preset", "include_audit_hashes"}
-        }
-        | (
-            {"include_audit_hashes": bool(args.json)}
-            if args.command == "video"
-            else {"include_audit_hashes": True}
-        ),
+    overrides = {
+        key: getattr(args, key)
+        for key in VideoSettings.__dataclass_fields__
+        if key not in {"preset", "include_audit_hashes"}
+    } | (
+        {"include_audit_hashes": bool(args.json)}
+        if args.command == "video"
+        else {"include_audit_hashes": True}
     )
+    if (
+        overrides.get("frame_format") is None
+        and overrides.get("model") in MODELS
+        and MODELS[overrides["model"]].color_space == "rgb"
+    ):
+        overrides["frame_format"] = "rgb24"
+    settings = settings_for_preset(preset, overrides)
     model = resolve_model(settings.model)
     protected = [args.input, args.output, model, model.with_suffix(".json"), settings.ffmpeg]
     if args.command in {"benchmark-video", "benchmark-realtime"}:

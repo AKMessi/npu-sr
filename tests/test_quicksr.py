@@ -28,7 +28,7 @@ def test_checkpoint_schema_and_size_limits():
     with pytest.raises(ValueError, match="keys"):
         read_quicksr(_archive(pickle.dumps({"state_dict": {}})), "small")
     with pytest.raises(ValueError, match="size"):
-        expected_shapes("large")
+        expected_shapes("xlarge")
 
 
 def test_storage_rejects_unbounded_and_wrong_types():
