@@ -39,6 +39,13 @@ class Runtime:
         verbose: bool = False,
         cache_dir: Path | None = None,
         performance_mode: str = "default",
+        *,
+        override_graph: Path | None = None,
+        input_shape: list[int] | None = None,
+        output_shape: list[int] | None = None,
+        io_dtype: str = "float32",
+        layout: str = "nchw",
+        graph_key: str | None = None,
     ) -> None:
         started = perf_counter()
         self.manifest = validate_model(path)
@@ -46,12 +53,22 @@ class Runtime:
         self.cache_dir = cache_dir
         if performance_mode not in {"default", "burst", "sustained_high_performance"}:
             raise SRException(f"Unsupported QNN performance mode: {performance_mode}")
+        if io_dtype not in {"float32", "uint8"}:
+            raise SRException(f"Unsupported runtime io_dtype: {io_dtype}")
         self.performance_mode = performance_mode
+        self.io_dtype = io_dtype
+        self.np_dtype = np.uint8 if io_dtype == "uint8" else np.float32
+        self.ort_tensor_type = "tensor(uint8)" if io_dtype == "uint8" else "tensor(float)"
+        self.layout = layout
+        self.graph_key = graph_key
+        self._graph_path = override_graph if override_graph is not None else path
         self.run_calls = 0
         self._loaded_context = False
         self.spec = manifest_spec(self.manifest)
-        self.input_shape = self.spec.input_shape
-        self.output_shape = self.spec.output_shape
+        self.input_shape = list(input_shape) if input_shape is not None else self.spec.input_shape
+        self.output_shape = (
+            list(output_shape) if output_shape is not None else self.spec.output_shape
+        )
         self.path = path
         self.backend = "cpu"
         self.evidence: dict[str, Any] = {}
@@ -59,11 +76,11 @@ class Runtime:
         if device not in {"cpu", "npu", "gpu", "auto"}:
             raise SRException(f"Unknown device: {device}")
         if device == "gpu":
-            self.session = self._accelerated(path, verbose, "gpu")
+            self.session = self._accelerated(self._graph_path, verbose, "gpu")
             self.backend = "gpu"
         elif device != "cpu":
             try:
-                self.session = self._npu(path, verbose)
+                self.session = self._npu(self._graph_path, verbose)
                 self.backend = "npu"
             except NPUUnavailable as exc:
                 if device == "npu":
@@ -76,7 +93,7 @@ class Runtime:
             try:
                 session_started = perf_counter()
                 self.session = ort.InferenceSession(
-                    str(path), sess_options=options, providers=["CPUExecutionProvider"]
+                    str(self._graph_path), sess_options=options, providers=["CPUExecutionProvider"]
                 )
                 self.session.disable_fallback()
                 self.startup_phases["session_creation_ms"] = (
@@ -125,17 +142,27 @@ class Runtime:
                     "backend_type": "htp",
                     "enable_htp_fp16_precision": "1",
                     "htp_performance_mode": self.performance_mode,
+                    "htp_graph_finalization_optimization_mode": "3",
                 },
             )
             if self.cache_dir is not None:
                 from .cache import ContextCache
 
+                extra_sig = {"htp_opt_mode": "3"}
+                if self.graph_key is not None:
+                    extra_sig.update(
+                        graph_key=self.graph_key,
+                        input_shape=self.input_shape,
+                        io_dtype=self.io_dtype,
+                        layout=self.layout,
+                    )
                 cache = ContextCache(
                     self.cache_dir,
                     self.manifest["sha256"],
                     ort.__version__,
                     package_version(),
                     self.performance_mode,
+                    extra_signature=extra_sig,
                 )
                 cached = cache.valid()
                 self._loaded_context = cached
@@ -198,17 +225,20 @@ class Runtime:
                 if (
                     len(inputs) != 1
                     or inputs[0].shape != self.input_shape
-                    or inputs[0].type != "tensor(float)"
+                    or inputs[0].type != self.ort_tensor_type
                     or len(outputs) != 1
                     or outputs[0].shape != self.output_shape
                 ):
                     raise NPUUnavailable("The model does not match its fixed registry contract.")
                 proof_started = perf_counter()
+                proof_fill = 128 if self.io_dtype == "uint8" else 0.5
                 output = session.run(
-                    None, {inputs[0].name: np.full(self.input_shape, 0.5, np.float32)}
+                    None, {inputs[0].name: np.full(self.input_shape, proof_fill, self.np_dtype)}
                 )[0]
                 self.startup_phases["proof_inference_ms"] = (perf_counter() - proof_started) * 1000
-                if output.shape != tuple(self.output_shape) or not np.isfinite(output).all():
+                if output.shape != tuple(self.output_shape) or (
+                    self.io_dtype == "float32" and not np.isfinite(output).all()
+                ):
                     raise NPUUnavailable("QNN proof inference returned an invalid output.")
                 verification_started = perf_counter()
                 profile = Path(session.end_profiling())
@@ -265,7 +295,7 @@ class Runtime:
         if (
             len(inputs) != 1
             or inputs[0].shape != self.input_shape
-            or inputs[0].type != "tensor(float)"
+            or inputs[0].type != self.ort_tensor_type
             or len(outputs) != 1
             or outputs[0].shape != self.output_shape
         ):
@@ -275,13 +305,49 @@ class Runtime:
         self.input_name, self.output_name = inputs[0].name, outputs[0].name
 
     def run(self, tensor: np.ndarray) -> np.ndarray:
-        if tensor.shape != tuple(self.input_shape) or tensor.dtype != np.float32:
-            raise SRException(f"Expected float32 input with shape {self.input_shape}.")
+        if tensor.shape != tuple(self.input_shape) or tensor.dtype != self.np_dtype:
+            raise SRException(f"Expected {self.io_dtype} input with shape {self.input_shape}.")
         try:
             output = self.session.run([self.output_name], {self.input_name: tensor})[0]
         except Exception as exc:
             raise SRException(f"{self.label} inference failed: {exc}") from exc
-        if output.shape != tuple(self.output_shape) or not np.isfinite(output).all():
+        if output.shape != tuple(self.output_shape) or (
+            self.io_dtype == "float32" and not np.isfinite(output).all()
+        ):
             raise SRException("Model returned an invalid tensor.")
         self.run_calls += 1
         return output
+
+    def run_into(self, tensor: np.ndarray, output: np.ndarray) -> None:
+        """Zero-allocation inference directly into a caller-owned contiguous output array."""
+        if (
+            tensor.shape != tuple(self.input_shape)
+            or tensor.dtype != self.np_dtype
+            or not tensor.flags.c_contiguous
+        ):
+            raise SRException(
+                f"Expected contiguous {self.io_dtype} input with shape {self.input_shape}."
+            )
+        if (
+            output.shape != tuple(self.output_shape)
+            or output.dtype != self.np_dtype
+            or not output.flags.c_contiguous
+        ):
+            raise SRException(
+                f"Expected contiguous {self.io_dtype} output with shape {self.output_shape}."
+            )
+        try:
+            io_binding = self.session.io_binding()
+            io_binding.bind_cpu_input(self.input_name, tensor)
+            io_binding.bind_output(
+                self.output_name,
+                "cpu",
+                0,
+                self.np_dtype,
+                self.output_shape,
+                output.ctypes.data,
+            )
+            self.session.run_with_iobinding(io_binding)
+        except Exception as exc:
+            raise SRException(f"{self.label} inference failed: {exc}") from exc
+        self.run_calls += 1

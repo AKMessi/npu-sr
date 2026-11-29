@@ -563,7 +563,12 @@ def test_realtime_planar_context_reuse_and_cancellation(video_source, tmp_path, 
         assert report["timeline_validation"]["output"]["full_decode"] is bool(index)
         assert report["execution_evidence"]["executed_kernel_counts"] == {"QNNExecutionProvider": 1}
         assert report["frames_processed"] == 6 and report["output"]["audio"]
-        assert report["neural_tile_runs"] == 72
+        assert report["tile_count_per_frame"] == 1
+        assert (
+            report["neural_tile_runs"]
+            == report["frames_processed"] * report["tile_count_per_frame"]
+        )
+        assert report["runtime_layout"] == "nhwc" and report["runtime_io_dtype"] == "uint8"
         assert report["output_timestamps_validated"] and report["dropped_frames"] == 0
         assert report["frame_format"] == "nv12"
         assert report["npu_performance_requested"] == "burst"
