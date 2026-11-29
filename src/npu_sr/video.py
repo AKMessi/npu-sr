@@ -6,6 +6,7 @@ import threading
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,8 +33,8 @@ from .ffmpeg import (
     write_frame,
 )
 from .image import infer_y, postprocess, preprocess
-from .model import resolve_model, sha256
-from .monitoring import memory_usage, power_state
+from .model import manifest_spec, resolve_model, sha256, validate_model
+from .monitoring import AcceleratorTelemetry, memory_usage, power_state
 from .runtime import Runtime
 from .stream import Frame, process_stream
 from .video_stats import LatencyHistogram, SustainedStatistics, resource_summary
@@ -62,6 +63,7 @@ class VideoSettings:
     preset: str | None = None
     neural_strength: float = 1.0
     verify_full: bool = False
+    include_audit_hashes: bool = True
 
 
 PRESETS = {
@@ -110,32 +112,39 @@ def select_codecs(
     scale: int,
     container: str = ".mp4",
 ) -> tuple[bool, bool, dict]:
-    evidence = {}
-    selected = []
     for kind in ("decode", "encode"):
         mode = getattr(settings, kind)
         if mode not in {"auto", "hardware", "software"}:
             raise SRException(f"Invalid {kind} mode: {mode}")
-        hardware = False
-        if mode != "software":
-            try:
-                if kind == "decode":
-                    result = hardware_decode_probe(ffmpeg, source)
-                else:
-                    result = hardware_encode_probe(
-                        ffmpeg, info, scale, settings.codec, settings.bitrate, container
-                    )
-                evidence[kind] = result
-                hardware = True
-            except SRException as exc:
-                if mode == "hardware":
-                    raise SRException(f"Strict hardware {kind} unavailable: {exc}") from exc
-                log.warning("Hardware %s unavailable — using software: %s", kind, exc)
-                evidence[kind] = {"method": "software", "auto_fallback": True}
-        else:
-            evidence[kind] = {"method": "software", "auto_fallback": False}
-        selected.append(hardware)
-    return selected[0], selected[1], evidence
+
+    def _probe_one(kind: str) -> tuple[bool, dict]:
+        mode = getattr(settings, kind)
+        if mode == "software":
+            return False, {"method": "software", "auto_fallback": False}
+        try:
+            if kind == "decode":
+                result = hardware_decode_probe(ffmpeg, source)
+            else:
+                result = hardware_encode_probe(
+                    ffmpeg, info, scale, settings.codec, settings.bitrate, container
+                )
+            return True, result
+        except SRException as exc:
+            if mode == "hardware":
+                raise SRException(f"Strict hardware {kind} unavailable: {exc}") from exc
+            log.warning("Hardware %s unavailable — using software: %s", kind, exc)
+            return False, {"method": "software", "auto_fallback": True}
+
+    if settings.decode != "software" and settings.encode != "software":
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            dec_future = pool.submit(_probe_one, "decode")
+            enc_future = pool.submit(_probe_one, "encode")
+            dec_hw, dec_ev = dec_future.result()
+            enc_hw, enc_ev = enc_future.result()
+    else:
+        dec_hw, dec_ev = _probe_one("decode")
+        enc_hw, enc_ev = _probe_one("encode")
+    return dec_hw, enc_hw, {"decode": dec_ev, "encode": enc_ev}
 
 
 def frames(process: PipeProcess, info: VideoInfo, pixel_format: str = "rgb24") -> Iterator[Frame]:
@@ -186,15 +195,40 @@ def process_video(
     }
     ffmpeg = tool_path(settings.ffmpeg)
     info = probe(source, ffmpeg)
-    input_validation = inspect_timeline(source, ffmpeg, info, settings.verify_full)
+    model_file = resolve_model(settings.model)
+    preview_spec = manifest_spec(validate_model(model_file))
+    if preview_spec.task != "upscale" or preview_spec.scale != 2:
+        raise SRException("Video requires a 2x super-resolution model.")
+
+    # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
+    # query with NPU/ORT session initialization on the main thread (COM/WinRT safe).
+    def _ffmpeg_version() -> str:
+        return (
+            run_tool([str(ffmpeg), "-version"])
+            .stdout.decode("utf-8", errors="replace")
+            .splitlines()[0]
+        )
+
+    with ThreadPoolExecutor(max_workers=3) as init_pool:
+        timeline_future = init_pool.submit(
+            inspect_timeline, source, ffmpeg, info, settings.verify_full
+        )
+        codec_future = init_pool.submit(
+            select_codecs, ffmpeg, source, info, settings, preview_spec.scale, output.suffix.lower()
+        )
+        version_future = init_pool.submit(_ffmpeg_version)
+        runtime = Runtime(
+            model_file,
+            settings.device,
+            settings.verbose,
+            settings.cache_dir,
+            settings.npu_performance,
+        )
+        input_validation = timeline_future.result()
+        hardware_decode, hardware_encode, codec_evidence = codec_future.result()
+        version = version_future.result()
+
     source_frames = input_validation["count"]
-    runtime = Runtime(
-        resolve_model(settings.model),
-        settings.device,
-        settings.verbose,
-        settings.cache_dir,
-        settings.npu_performance,
-    )
     if runtime.spec.task != "upscale" or runtime.spec.scale != 2:
         raise SRException("Video requires a 2x super-resolution model.")
     planar = None
@@ -213,16 +247,10 @@ def process_video(
         raise SRException("Temporal models require --frame-format nv12.")
     elif settings.neural_strength != 1:
         raise SRException("Neural blending requires --frame-format nv12.")
-    hardware_decode, hardware_encode, codec_evidence = select_codecs(
-        ffmpeg, source, info, settings, 2, output.suffix.lower()
-    )
     software_av1 = "libaom-av1"
     if not hardware_encode and settings.codec == "av1":
         software_av1 = software_av1_encoder(ffmpeg)
         codec_evidence["encode"]["encoder"] = software_av1
-    version = (
-        run_tool([str(ffmpeg), "-version"]).stdout.decode("utf-8", errors="replace").splitlines()[0]
-    )
     for _ in range(3):
         runtime.run(np.full(runtime.input_shape, 0.5, np.float32))
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -291,16 +319,39 @@ def process_video(
 
     def watchdog() -> None:
         # Killing a stalled child unblocks an IO wait; never leave a broken pipe hanging forever.
-        while not done.wait(1):
-            readings = {"python": memory_usage()}
-            for label, child in (("decoder", decoder), ("encoder", encoder)):
-                if child:
-                    readings[label] = memory_usage(child.process.pid)
-            resources.append({"elapsed_seconds": perf_counter() - started, "processes": readings})
-            if perf_counter() - activity[0] > 60:
-                timed_out.set()
-                stop_children()
-                return
+        telemetry = AcceleratorTelemetry()
+        python_pid = os.getpid()
+        try:
+            while not done.wait(1):
+                readings = {"python": memory_usage()}
+                for label, child in (("decoder", decoder), ("encoder", encoder)):
+                    if child:
+                        readings[label] = memory_usage(child.process.pid)
+                accelerators = telemetry.sample(
+                    python_pid=python_pid,
+                    decoder_pid=decoder.process.pid if decoder else None,
+                    encoder_pid=encoder.process.pid if encoder else None,
+                )
+                sample_entry: dict = {
+                    "elapsed_seconds": perf_counter() - started,
+                    "processes": readings,
+                }
+                if accelerators:
+                    sample_entry["accelerators"] = accelerators
+                resources.append(sample_entry)
+                if progress is not None and hasattr(progress, "update_telemetry"):
+                    total_rss = sum(
+                        row.get("working_set_bytes", 0)
+                        for row in readings.values()
+                        if isinstance(row, dict)
+                    )
+                    progress.update_telemetry(accelerators, total_rss)
+                if perf_counter() - activity[0] > 60:
+                    timed_out.set()
+                    stop_children()
+                    return
+        finally:
+            telemetry.close()
 
     watcher = threading.Thread(target=watchdog, daemon=True)
     started, cpu_started = perf_counter(), process_time()
@@ -421,8 +472,11 @@ def process_video(
         from .suite import environment
 
         report_started = perf_counter()
-        measured_environment = environment()
-        ffmpeg_hash, input_hash = sha256(ffmpeg), sha256(source)
+        measured_environment = environment(include_git=settings.include_audit_hashes)
+        if settings.include_audit_hashes:
+            ffmpeg_hash, input_hash = sha256(ffmpeg), sha256(source)
+        else:
+            ffmpeg_hash, input_hash = None, None
         report_seconds = perf_counter() - report_started
         inference_seconds = whole_phases["inference_ms"].total / 1000
         total_seconds = perf_counter() - initialization

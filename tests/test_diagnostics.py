@@ -25,3 +25,21 @@ def test_doctor_does_not_claim_readiness(tiny_model, monkeypatch):
     assert not report["ready"]
     assert report["cpu_backend"] == "available"
     assert "QNN unavailable" in report["errors"]
+
+
+def test_hardware_info_uses_registry_without_powershell(monkeypatch):
+    diagnostics.hardware_info.cache_clear()
+    monkeypatch.setattr(diagnostics.sys, "platform", "win32")
+    monkeypatch.setattr(
+        diagnostics,
+        "_hardware_info_registry",
+        lambda: {"processor": "Snapdragon Test", "npu_driver": "30.0.219.1000"},
+    )
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("PowerShell fallback should not run when registry succeeds")
+
+    monkeypatch.setattr(diagnostics.subprocess, "run", forbidden)
+    info = diagnostics.hardware_info()
+    assert info == {"processor": "Snapdragon Test", "npu_driver": "30.0.219.1000"}
+    diagnostics.hardware_info.cache_clear()

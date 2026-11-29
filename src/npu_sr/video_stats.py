@@ -86,7 +86,17 @@ def resource_summary(samples: list[dict]) -> dict:
     window = min(60, len(sets) // 2)
     first_window = sum(sets[:window]) / window if window else None
     final_window = sum(sets[-window:]) / window if window else None
-    return {
+    accel_summary = {}
+    accel_rows = [sample["accelerators"] for sample in samples if sample.get("accelerators")]
+    if accel_rows:
+        for key in ("npu_percent", "decode_percent", "encode_percent", "gpu_percent"):
+            vals = [row[key] for row in accel_rows if key in row]
+            if vals:
+                accel_summary[key] = {
+                    "mean": round(sum(vals) / len(vals), 1),
+                    "peak": round(max(vals), 1),
+                }
+    result = {
         "sample_window_seconds": seconds,
         "process_cpu_seconds": cpu,
         "process_cpu_percent_of_machine": sum(cpu.values()) / seconds / (os.cpu_count() or 1) * 100,
@@ -102,6 +112,9 @@ def resource_summary(samples: list[dict]) -> dict:
             "excludes other apps"
         ),
     }
+    if accel_summary:
+        result["accelerators"] = accel_summary
+    return result
 
 
 class SustainedStatistics:
