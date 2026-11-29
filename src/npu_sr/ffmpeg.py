@@ -89,6 +89,16 @@ class VideoInfo:
     audio_start: float | None = None
     audio_codec: str | None = None
     audio_channels: int | None = None
+    color_primaries: str = "unknown"
+    color_transfer: str = "unknown"
+    sample_aspect_ratio: str = "1:1"
+    rotation: int = 0
+    audio_streams: int = 0
+    subtitle_streams: int = 0
+    has_chapters: bool = False
+    pix_fmt: str = "unknown"
+    is_hdr: bool = False
+    is_vfr: bool = False
 
     @property
     def frame_bytes(self) -> int:
@@ -108,9 +118,19 @@ class VideoInfo:
             "duration_seconds": self.duration,
             "reported_frames": self.frames,
             "audio": self.audio,
+            "audio_streams": self.audio_streams,
+            "subtitle_streams": self.subtitle_streams,
+            "has_chapters": self.has_chapters,
             "codec": self.codec,
+            "pix_fmt": self.pix_fmt,
             "color_range": self.color_range,
             "color_space": self.color_space,
+            "color_primaries": self.color_primaries,
+            "color_transfer": self.color_transfer,
+            "sample_aspect_ratio": self.sample_aspect_ratio,
+            "rotation": self.rotation,
+            "is_hdr": self.is_hdr,
+            "is_vfr": self.is_vfr,
             "video_start_seconds": self.video_start,
             "format_start_seconds": self.format_start,
             "audio_start_seconds": self.audio_start,
@@ -119,11 +139,45 @@ class VideoInfo:
         }
 
 
-def probe(path: Path, ffmpeg: Path, count_frames: bool = False) -> VideoInfo:
+def _extract_rotation(video: dict) -> int:
+    for side in video.get("side_data_list", []):
+        if "rotation" in side and side["rotation"]:
+            try:
+                return int(round(float(side["rotation"]))) % 360
+            except (TypeError, ValueError):
+                return 90
+    raw_tag = video.get("tags", {}).get("rotate", "0")
+    if raw_tag and raw_tag != "0":
+        try:
+            return int(round(float(raw_tag))) % 360
+        except (TypeError, ValueError):
+            return 90
+    return 0
+
+
+def probe(
+    path: Path,
+    ffmpeg: Path,
+    count_frames: bool = False,
+    *,
+    auto_rotate: bool = False,
+    preserve_sar: bool = False,
+    allow_vfr: bool = False,
+    hdr_to_sdr: bool = False,
+) -> VideoInfo:
     ffprobe = ffmpeg.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
     if not ffprobe.is_file():
         raise SRException("ffprobe is missing beside FFmpeg.")
-    arguments = [str(ffprobe), "-v", "error", "-show_streams", "-show_format", "-of", "json"]
+    arguments = [
+        str(ffprobe),
+        "-v",
+        "error",
+        "-show_streams",
+        "-show_format",
+        "-show_chapters",
+        "-of",
+        "json",
+    ]
     if count_frames:
         arguments.append("-count_frames")
     result = run_tool([*arguments, str(path.resolve())], timeout=300)
@@ -137,7 +191,10 @@ def probe(path: Path, ffmpeg: Path, count_frames: bool = False) -> VideoInfo:
         width, height = int(video["width"]), int(video["height"])
         format_start = float(data["format"].get("start_time", 0))
         video_start = float(video.get("start_time", format_start))
-        audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+        audio_list = [s for s in streams if s["codec_type"] == "audio"]
+        audio = audio_list[0] if audio_list else None
+        subtitle_count = sum(1 for s in streams if s["codec_type"] == "subtitle")
+        has_chapters = bool(data.get("chapters"))
         audio_start = float(audio.get("start_time", format_start)) if audio else None
         channels = int(audio["channels"]) if audio and "channels" in audio else None
         count = video.get("nb_read_frames" if count_frames else "nb_frames")
@@ -149,21 +206,27 @@ def probe(path: Path, ffmpeg: Path, count_frames: bool = False) -> VideoInfo:
         for v in [duration, format_start, video_start] + ([audio_start] if audio else [])
     ):
         raise SRException("Video timing metadata must be finite.")
+    is_vfr = fps != nominal
     if (
         not 0 < fps <= 240
         or duration <= 0
-        or fps != nominal
+        or (is_vfr and not allow_vfr)
         or (frames is not None and frames <= 0)
     ):
         raise SRException("Only constant-framerate video (1–240 FPS) is supported.")
+    sar = video.get("sample_aspect_ratio", "1:1")
+    if sar not in {"1:1", "N/A"} and not preserve_sar:
+        raise SRException("Anamorphic video is unsupported; convert to square pixels first.")
+    rotation = _extract_rotation(video)
+    if rotation and not auto_rotate:
+        raise SRException("Rotated video is unsupported; normalize orientation first.")
+    if auto_rotate and rotation in {90, 270}:
+        width, height = height, width
     if width <= 0 or height <= 0 or width * height > 16_000_000 or width % 2 or height % 2:
         raise SRException("Video needs positive even dimensions, at most 16 million pixels.")
-    if video.get("sample_aspect_ratio", "1:1") not in {"1:1", "N/A"}:
-        raise SRException("Anamorphic video is unsupported; convert to square pixels first.")
-    rotation = [s.get("rotation", 0) for s in video.get("side_data_list", [])]
-    if any(rotation) or video.get("tags", {}).get("rotate", "0") not in {"0", ""}:
-        raise SRException("Rotated video is unsupported; normalize orientation first.")
-    if video.get("color_transfer") in {"smpte2084", "arib-std-b67"}:
+    color_transfer = video.get("color_transfer", "unknown")
+    is_hdr = color_transfer in {"smpte2084", "arib-std-b67"}
+    if is_hdr and not hdr_to_sdr:
         raise SRException("HDR video is unsupported. Convert to SDR explicitly first.")
     return VideoInfo(
         width,
@@ -180,6 +243,16 @@ def probe(path: Path, ffmpeg: Path, count_frames: bool = False) -> VideoInfo:
         audio_start,
         audio.get("codec_name", "unknown") if audio else None,
         channels,
+        video.get("color_primaries", "unknown"),
+        color_transfer,
+        sar if sar != "N/A" else "1:1",
+        rotation,
+        len(audio_list),
+        subtitle_count,
+        has_chapters,
+        video.get("pix_fmt", "unknown"),
+        is_hdr,
+        is_vfr,
     )
 
 
@@ -256,7 +329,14 @@ def validate_cfr(source: Path, ffmpeg: Path, info: VideoInfo, timeout: float = 3
 
 
 def decode_args(
-    source: Path, hardware: bool, frames: int | None = None, pixel_format: str = "rgb24"
+    source: Path,
+    hardware: bool,
+    frames: int | None = None,
+    pixel_format: str = "rgb24",
+    *,
+    rotation: int = 0,
+    vfr_fps: Fraction | None = None,
+    hdr_to_sdr: bool = False,
 ) -> list[str]:
     if pixel_format not in {"rgb24", "nv12"}:
         raise SRException("Frame format must be rgb24 or nv12.")
@@ -264,15 +344,32 @@ def decode_args(
     if hardware:
         args += ["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"]
     args += ["-i", str(source.resolve()), "-map", "0:v:0", "-an", "-sn", "-dn"]
+    filters: list[str] = []
     if hardware:
         # A software fallback cannot satisfy hwdownload's hardware-frame input contract.
-        filter_text = "hwdownload,format=nv12"
-        if pixel_format == "rgb24":
-            filter_text += ",format=rgb24"
-        args += ["-vf", filter_text]
+        filters.append("hwdownload")
+        filters.append("format=nv12")
+    if rotation == 270:
+        filters.append("transpose=1")
+    elif rotation == 90:
+        filters.append("transpose=2")
+    elif rotation == 180:
+        filters.append("hflip,vflip")
+    if hdr_to_sdr:
+        filters.append(
+            "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+            f"tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format={pixel_format}"
+        )
+    elif hardware and pixel_format == "rgb24":
+        filters.append("format=rgb24")
+    if filters:
+        args += ["-vf", ",".join(filters)]
     if frames is not None:
         args += ["-frames:v", str(frames)]
-    return args + ["-fps_mode", "passthrough", "-pix_fmt", pixel_format, "-f", "rawvideo", "pipe:1"]
+    fps_flags = (
+        ["-fps_mode", "cfr", "-r", str(vfr_fps)] if vfr_fps else ["-fps_mode", "passthrough"]
+    )
+    return args + [*fps_flags, "-pix_fmt", pixel_format, "-f", "rawvideo", "pipe:1"]
 
 
 def software_av1_encoder(ffmpeg: Path) -> str:
@@ -286,14 +383,30 @@ def software_av1_encoder(ffmpeg: Path) -> str:
 
 
 def codec_args(
-    codec: str, hardware: bool, bitrate: str, quality: int, software_av1: str = "libaom-av1"
+    codec: str,
+    hardware: bool,
+    bitrate: str,
+    quality: int,
+    software_av1: str = "libaom-av1",
+    *,
+    bit_depth: int = 8,
 ) -> list[str]:
     if codec not in {"h264", "hevc", "av1"}:
         raise SRException(f"Unsupported output codec: {codec}")
+    if bit_depth not in {8, 10}:
+        raise SRException("Bit depth must be 8 or 10.")
     if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+)?[kKmM]?", bitrate):
         raise SRException("Bitrate must be a positive FFmpeg rate such as 8M.")
     if not 0 <= quality <= 51:
         raise SRException("Quality must be between 0 and 51 (lower is better, software only).")
+    if bit_depth == 10:
+        if hardware:
+            raise SRException(
+                "10-bit output requires --encode software with --codec hevc or av1 "
+                "(Media Foundation hardware encoders are 8-bit only)."
+            )
+        if codec == "h264":
+            raise SRException("10-bit output requires --codec hevc or av1.")
     if hardware:
         # Default vendor rate control dropped frames at scene cuts in local tests.
         # FFmpeg documents camera_record as CFR; output is still verified afterward.
@@ -315,7 +428,33 @@ def codec_args(
     extra = ["-preset", "veryfast"] if codec != "av1" else ["-cpu-used", "8", "-b:v", "0"]
     if codec == "av1" and software_av1 == "libsvtav1":
         extra = ["-preset", "10"]
+    if bit_depth == 10:
+        profile = ["-profile:v", "main10"] if codec == "hevc" else []
+        return ["-c:v", encoder, "-crf", str(quality), *extra, *profile, "-pix_fmt", "yuv420p10le"]
     return ["-c:v", encoder, "-crf", str(quality), *extra, "-pix_fmt", "yuv420p"]
+
+
+def _color_flags(info: VideoInfo, *, hdr_to_sdr: bool = False) -> tuple[list[str], list[str]]:
+    """Build FFmpeg color metadata flags and matching setparams filter tokens."""
+    if hdr_to_sdr:
+        c_range, c_space, c_prim, c_trc = "tv", "bt709", "bt709", "bt709"
+    else:
+        c_range = info.color_range if info.color_range in {"tv", "pc"} else "tv"
+        c_space = info.color_space
+        c_prim = info.color_primaries
+        c_trc = info.color_transfer
+    flags = ["-color_range", c_range]
+    setparams = [f"range={c_range}"]
+    if c_space not in {"unknown", "reserved", ""}:
+        flags += ["-colorspace", c_space]
+        setparams.append(f"colorspace={c_space}")
+    if c_prim not in {"unknown", "reserved", ""}:
+        flags += ["-color_primaries", c_prim]
+        setparams.append(f"color_primaries={c_prim}")
+    if c_trc not in {"unknown", "reserved", ""}:
+        flags += ["-color_trc", c_trc]
+        setparams.append(f"color_trc={c_trc}")
+    return flags, setparams
 
 
 def encode_args(
@@ -330,12 +469,17 @@ def encode_args(
     quality: int,
     pixel_format: str = "rgb24",
     software_av1: str = "libaom-av1",
+    *,
+    bit_depth: int = 8,
+    subtitles: str = "none",
+    keep_metadata: bool = False,
+    preserve_sar: bool = False,
+    hdr_to_sdr: bool = False,
 ) -> list[str]:
-    colors = []
-    if pixel_format == "nv12":
-        colors += ["-color_range", "tv"]
-        if info.color_space != "unknown":
-            colors += ["-colorspace", info.color_space]
+    color_flags, setparams_tokens = _color_flags(info, hdr_to_sdr=hdr_to_sdr)
+    input_colors = color_flags if pixel_format == "nv12" else []
+    has_known_color = len(setparams_tokens) > 1 or info.color_range == "pc" or hdr_to_sdr
+    output_colors = color_flags if (pixel_format == "nv12" or has_known_color) else []
     args = [
         "-loglevel",
         "verbose",
@@ -351,49 +495,54 @@ def encode_args(
         str(info.fps),
         # Raw pipes carry no color metadata. Tag input as well as output to
         # prevent an unintended matrix conversion during filter negotiation.
-        *colors,
+        *input_colors,
         "-i",
         "pipe:0",
     ]
-    if audio == "copy" and info.audio:
+    copy_audio = audio in {"copy", "all"} and info.audio
+    copy_subs = subtitles == "copy" and info.subtitle_streams > 0
+    needs_source_input = copy_audio or copy_subs or keep_metadata
+    if needs_source_input:
         # The raw stream starts at the first decoded video frame, at zero.
         # FFmpeg otherwise subtracts the source container start from copied
         # audio. Compensate so leading audio is trimmed and delayed audio keeps
         # its original offset relative to that first video frame.
-        args += [
-            "-itsoffset",
-            f"{info.format_start - info.video_start:.9f}",
-            "-i",
-            str(source.resolve()),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:a",
-            "copy",
-        ]
+        if copy_audio:
+            args += ["-itsoffset", f"{info.format_start - info.video_start:.9f}"]
+        args += ["-i", str(source.resolve()), "-map", "0:v:0"]
+        if copy_audio:
+            args += ["-map", "1:a?" if audio == "all" else "1:a:0", "-c:a", "copy"]
+        else:
+            args += ["-an"]
+        if copy_subs:
+            args += ["-map", "1:s?", "-c:s", "copy"]
     else:
         args += ["-map", "0:v:0", "-an"]
+
+    vf_parts: list[str] = []
+    if has_known_color:
+        vf_parts.append("setparams=" + ":".join(setparams_tokens))
+    if preserve_sar and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:
+        vf_parts.append(f"setsar={info.sample_aspect_ratio.replace(':', '/')}")
+    if vf_parts:
+        args += ["-vf", ",".join(vf_parts)]
+
+    ext = output.suffix.lower()
+    metadata_flags = (
+        ["-map_metadata", "1", "-map_chapters", "1"]
+        if keep_metadata
+        else ["-map_metadata", "-1", "-map_chapters", "-1"]
+    )
+    mov_flags = ["-movflags", "+write_colr"] if (ext == ".mp4" and has_known_color) else []
     return (
         args
-        + codec_args(codec, hardware, bitrate, quality, software_av1)
+        + codec_args(codec, hardware, bitrate, quality, software_av1, bit_depth=bit_depth)
         # Media Foundation supplies the AV1 sequence header in-band. Matroska
         # requires codec private data: extract it before muxing, without recoding.
-        + (
-            ["-bsf:v", "extract_extradata"]
-            if codec == "av1" and hardware and output.suffix.lower() == ".mkv"
-            else []
-        )
-        + colors
-        + [
-            "-fps_mode",
-            "passthrough",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            str(output.resolve()),
-        ]
+        + (["-bsf:v", "extract_extradata"] if codec == "av1" and hardware and ext == ".mkv" else [])
+        + output_colors
+        + mov_flags
+        + ["-fps_mode", "passthrough", *metadata_flags, str(output.resolve())]
     )
 
 
