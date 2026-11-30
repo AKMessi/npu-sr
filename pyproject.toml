@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "npu-sr"
-version = "2.0.1"
+version = "2.0.2"
 description = "Image and video enhancement on Snapdragon X Hexagon NPUs"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
@@ -14,7 +14,7 @@ authors = [{name = "NPU-SR contributors"}]
 classifiers = ["Programming Language :: Python :: 3", "Topic :: Multimedia :: Graphics"]
 dependencies = [
   "numpy>=2.2,<3",
-  "Pillow>=11.2,<13",
+  "Pillow>=13.0,<14",
   "onnx>=1.18,<2",
   "onnxruntime-windowsml==1.25.2.202605110140; sys_platform == 'win32'",
   "wasdk-Microsoft.Windows.AI.MachineLearning==2.3.0; sys_platform == 'win32'",
