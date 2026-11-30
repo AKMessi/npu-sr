@@ -250,12 +250,21 @@ def process_video_resumable(
         out_validation = inspect_timeline(temporary, ffmpeg, actual, settings.verify_full)
         val_seconds = perf_counter() - val_start
         expected_size = (info.width * scale, info.height * scale)
+        fps_ok = actual.fps == info.fps or (
+            settings.allow_vfr
+            and abs(float(actual.fps) - float(info.fps)) <= max(0.01, float(info.fps) * 1e-4)
+        )
         if (
             out_validation["count"] != total_frames
             or (actual.width, actual.height) != expected_size
-            or actual.fps != info.fps
+            or not fps_ok
         ):
-            raise SRException("Assembled resumable video failed frame/resolution/fps validation.")
+            raise SRException(
+                "Assembled resumable video failed frame/resolution/fps validation "
+                f"(frames={out_validation['count']} vs {total_frames}, "
+                f"fps={actual.fps} vs {info.fps}, "
+                f"size={actual.width}x{actual.height} vs {expected_size[0]}x{expected_size[1]})."
+            )
         if settings.audio in {"copy", "all"} and info.audio and not actual.audio:
             raise SRException("Audio stream did not survive resumable assembly.")
         os.replace(temporary, output)

@@ -345,3 +345,49 @@ def test_hardware_av1_preserves_full_bt709_color_tags(tmp_path: Path):
     assert rep["output"]["color_space"] == "bt709"
     assert rep["output"]["color_range"] == "tv"
     assert rep["execution_evidence"]["executed_kernel_counts"] == {"QNNExecutionProvider": 1}
+
+
+def test_allow_vfr_normalizes_irregular_mov_to_clean_cfr(tmp_path: Path):
+    ff = _require_ffmpeg_and_model()
+    src = tmp_path / "vfr_iphone_like.mov"
+    out = tmp_path / "vfr_out.mp4"
+    # Create a real VFR .mov with slight variable PTS jitter (simulating phone camera VFR).
+    run_tool(
+        [
+            str(ff),
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=30:duration=0.4",
+            "-vf",
+            "setpts='PTS+if(eq(mod(N,3),1),0.004/TB,0)'",
+            "-fps_mode",
+            "vfr",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(src),
+        ]
+    )
+    rep = process_video(src, out, _base_cpu(ff, allow_vfr=True))
+    assert out.is_file()
+    assert rep["frames_processed"] >= 10
+    assert rep["output"]["resolution"] == [128, 96]
+    assert rep["output"]["is_vfr"] is False
+
+
+@pytest.mark.video_hw
+def test_hardware_4k60_hevc_probe_succeeds_without_software_fallback():
+    from fractions import Fraction
+
+    from npu_sr.ffmpeg import VideoInfo, hardware_encode_probe
+
+    ff = tool_path()
+    info = VideoInfo(1920, 1080, Fraction(60000, 1001), 1.0, 60, False, "hevc")
+    ev = hardware_encode_probe(ff, info, 2, "hevc", "30M", ".mp4")
+    assert "HEVC" in ev["transform"]
+    assert ev["encoded_probe"]["resolution"] == [3840, 2160]
+    assert ev["encoded_probe"]["frame_rate"] == "60000/1001"

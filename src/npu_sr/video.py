@@ -578,6 +578,9 @@ def process_video(
             enc_kwargs["preserve_sar"] = True
         if apply_hdr_tonemap:
             enc_kwargs["hdr_to_sdr"] = True
+        hardware_scenario = codec_evidence["encode"].get("scenario", "camera_record")
+        if hardware_encode and hardware_scenario != "camera_record":
+            enc_kwargs["scenario"] = hardware_scenario
         encoder = PipeProcess(
             ffmpeg,
             encode_args(
@@ -662,14 +665,21 @@ def process_video(
                 "Try another codec or explicit software encode. " + str(exc)
             ) from exc
         expected_size = (info.width * scale, info.height * scale)
+        fps_ok = actual.fps == info.fps or (
+            settings.allow_vfr
+            and abs(float(actual.fps) - float(info.fps)) <= max(0.01, float(info.fps) * 1e-4)
+        )
         if (
             (actual.frames is not None and actual.frames != completed)
             or encoded_frames != completed
-            or actual.fps != info.fps
+            or not fps_ok
             or (actual.width, actual.height) != expected_size
         ):
             raise SRException(
-                "Encoded video failed frame-count, framerate or resolution validation."
+                "Encoded video failed frame-count, framerate or resolution validation "
+                f"(frames={actual.frames}/{encoded_frames} vs {completed}, "
+                f"fps={actual.fps} vs {info.fps}, "
+                f"size={actual.width}x{actual.height} vs {expected_size[0]}x{expected_size[1]})."
             )
         if settings.bit_depth == 10 and actual.pix_fmt != "yuv420p10le":
             raise SRException(
@@ -774,7 +784,11 @@ def process_video(
             "timeline_validation": {"input": input_validation, "output": output_validation},
             "verify_full": settings.verify_full,
             "output_timestamps_validated": True,
-            "hardware_rate_control": "u_vbr / camera_record" if hardware_encode else None,
+            "hardware_rate_control": (
+                f"u_vbr / {hardware_scenario}"
+                if hardware_encode and hardware_scenario
+                else ("u_vbr" if hardware_encode else None)
+            ),
             "dropped_frames": 0,
             "startup_ms": startup_ms,
             "neural_startup_ms": runtime.startup_ms,
