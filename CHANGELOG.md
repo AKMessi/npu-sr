@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.2 — 2026-11-30
+
+- Update `Pillow` dependency constraint to `>=13.0,<14` to resolve upstream
+  Pillow 12.x security advisories reported by `pip-audit` and ensure green
+  cross-platform CI on Windows and Linux.
+
 ## 2.0.1 — 2026-11-30
 
 - **Fix VFR `.mov` / phone video normalization (`--allow-vfr`):** Pick a clean
