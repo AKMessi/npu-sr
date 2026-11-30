@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.1 — 2026-11-30
+
+- **Fix VFR `.mov` / phone video normalization (`--allow-vfr`):** Pick a clean
+  constant framerate (`r_frame_rate` when valid, such as `60000/1001`, or snapped
+  standard CFR rate) instead of raw container `avg_frame_rate` rationals like
+  `1709500/28609`, preventing MP4 timescale quantization mismatches at final
+  output validation and accurate progress frame totals.
+- **Fix 4K60 hardware HEVC encoding on Snapdragon X Plus:** QCOM's `hevc_mf`
+  encoder rejects `-scenario camera_record` at 4K60; `hardware_encode_probe()`
+  now automatically retries with plain `u_vbr` (still proving `MFT name:`,
+  dimensions, CFR cadence, and exact frame count), unlocking full hardware
+  4K60 HEVC instead of falling back to slow software `libx265`.
+- **Actionable validation error messages:** Include exact `(frames, fps, size)`
+  expected vs actual values if final output validation ever fails.
+
 ## 2.0.0 — 2026-11-30
 
 ### Milestone 1 — Sub-Second Startup & Live Hardware Telemetry

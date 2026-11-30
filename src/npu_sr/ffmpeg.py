@@ -139,6 +139,36 @@ class VideoInfo:
         }
 
 
+_STANDARD_FPS: tuple[Fraction, ...] = (
+    Fraction(24000, 1001),
+    Fraction(24),
+    Fraction(25),
+    Fraction(30000, 1001),
+    Fraction(30),
+    Fraction(48),
+    Fraction(50),
+    Fraction(60000, 1001),
+    Fraction(60),
+    Fraction(120000, 1001),
+    Fraction(120),
+)
+
+
+def _choose_cfr_fps(avg: Fraction, nominal: Fraction) -> Fraction:
+    """Pick a clean CFR target framerate for --allow-vfr (MP4 & Media Foundation safe)."""
+    if (
+        0 < nominal <= 240
+        and nominal.denominator <= 1001
+        and 0.5 <= float(nominal) / float(avg) <= 2.0
+    ):
+        return nominal
+    avg_f = float(avg)
+    nearest = min(_STANDARD_FPS, key=lambda rate: abs(float(rate) - avg_f))
+    if abs(float(nearest) - avg_f) / avg_f <= 0.03:
+        return nearest
+    return Fraction(max(1, min(240, round(avg_f))), 1)
+
+
 def _extract_rotation(video: dict) -> int:
     for side in video.get("side_data_list", []):
         if "rotation" in side and side["rotation"]:
@@ -214,6 +244,9 @@ def probe(
         or (frames is not None and frames <= 0)
     ):
         raise SRException("Only constant-framerate video (1–240 FPS) is supported.")
+    if allow_vfr and (is_vfr or fps.denominator > 1001):
+        fps = _choose_cfr_fps(fps, nominal)
+        frames = max(1, round(duration * float(fps)))
     sar = video.get("sample_aspect_ratio", "1:1")
     if sar not in {"1:1", "N/A"} and not preserve_sar:
         raise SRException("Anamorphic video is unsupported; convert to square pixels first.")
@@ -390,6 +423,7 @@ def codec_args(
     software_av1: str = "libaom-av1",
     *,
     bit_depth: int = 8,
+    scenario: str | None = "camera_record",
 ) -> list[str]:
     if codec not in {"h264", "hevc", "av1"}:
         raise SRException(f"Unsupported output codec: {codec}")
@@ -410,20 +444,12 @@ def codec_args(
     if hardware:
         # Default vendor rate control dropped frames at scene cuts in local tests.
         # FFmpeg documents camera_record as CFR; output is still verified afterward.
-        return [
-            "-c:v",
-            codec + "_mf",
-            "-hw_encoding",
-            "1",
-            "-rate_control",
-            "u_vbr",
-            "-scenario",
-            "camera_record",
-            "-b:v",
-            bitrate,
-            "-pix_fmt",
-            "nv12",
-        ]
+        # Some QCOM MFT profiles (e.g. HEVC 4K60) reject camera_record while
+        # accepting plain u_vbr; hardware_encode_probe selects a proven scenario.
+        args = ["-c:v", codec + "_mf", "-hw_encoding", "1", "-rate_control", "u_vbr"]
+        if scenario:
+            args += ["-scenario", scenario]
+        return args + ["-b:v", bitrate, "-pix_fmt", "nv12"]
     encoder = {"h264": "libx264", "hevc": "libx265", "av1": software_av1}[codec]
     extra = ["-preset", "veryfast"] if codec != "av1" else ["-cpu-used", "8", "-b:v", "0"]
     if codec == "av1" and software_av1 == "libsvtav1":
@@ -475,6 +501,7 @@ def encode_args(
     keep_metadata: bool = False,
     preserve_sar: bool = False,
     hdr_to_sdr: bool = False,
+    scenario: str | None = "camera_record",
 ) -> list[str]:
     color_flags, setparams_tokens = _color_flags(info, hdr_to_sdr=hdr_to_sdr)
     input_colors = color_flags if pixel_format == "nv12" else []
@@ -536,7 +563,15 @@ def encode_args(
     mov_flags = ["-movflags", "+write_colr"] if (ext == ".mp4" and has_known_color) else []
     return (
         args
-        + codec_args(codec, hardware, bitrate, quality, software_av1, bit_depth=bit_depth)
+        + codec_args(
+            codec,
+            hardware,
+            bitrate,
+            quality,
+            software_av1,
+            bit_depth=bit_depth,
+            scenario=scenario,
+        )
         # Media Foundation supplies the AV1 sequence header in-band. Matroska
         # requires codec private data: extract it before muxing, without recoding.
         + (["-bsf:v", "extract_extradata"] if codec == "av1" and hardware and ext == ".mkv" else [])
@@ -582,48 +617,63 @@ def hardware_encode_probe(
 ) -> dict:
     if container not in {".mp4", ".mkv"}:
         raise SRException("Hardware encoder proof requires MP4 or MKV.")
+    scenarios: tuple[str | None, ...] = (
+        ("camera_record", None) if codec in {"hevc", "h264"} else ("camera_record",)
+    )
+    last_error: SRException | None = None
     with tempfile.TemporaryDirectory(prefix="npu-sr-encoder-proof-") as directory:
-        output = Path(directory) / f"proof{container}"
-        result = run_tool(
-            [
-                str(ffmpeg),
-                "-hide_banner",
-                "-nostdin",
-                "-loglevel",
-                "verbose",
-                "-f",
-                "lavfi",
-                "-i",
-                f"color=size={info.width * scale}x{info.height * scale}:rate={info.fps}",
-                "-frames:v",
-                "3",
-                *codec_args(codec, True, bitrate, 20),
-                *(
-                    ["-bsf:v", "extract_extradata"]
-                    if codec == "av1" and container == ".mkv"
-                    else []
-                ),
-                str(output),
-            ]
-        )
-        evidence = encode_evidence(result.stderr.decode("utf-8", errors="replace"))
-        try:
-            actual = probe(output, ffmpeg, count_frames=True)
-        except SRException as exc:
-            raise SRException(
-                "Hardware encoder output failed its format proof. "
-                "Try H.264/HEVC or software encode. " + str(exc)
-            ) from exc
-        if (
-            (actual.width, actual.height) != (info.width * scale, info.height * scale)
-            or actual.fps != info.fps
-            or actual.frames != 3
-        ):
-            raise SRException(
-                "Hardware encoder changed requested dimensions, cadence or frame count. "
-                "Try H.264/HEVC or software encode."
-            )
-        return evidence | {"encoded_probe": actual.public(), "probe_frames": 3}
+        for index, scenario in enumerate(scenarios):
+            output = Path(directory) / f"proof_{index}{container}"
+            try:
+                result = run_tool(
+                    [
+                        str(ffmpeg),
+                        "-hide_banner",
+                        "-nostdin",
+                        "-loglevel",
+                        "verbose",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color=size={info.width * scale}x{info.height * scale}:rate={info.fps}",
+                        "-frames:v",
+                        "3",
+                        *codec_args(codec, True, bitrate, 20, scenario=scenario),
+                        *(
+                            ["-bsf:v", "extract_extradata"]
+                            if codec == "av1" and container == ".mkv"
+                            else []
+                        ),
+                        str(output),
+                    ]
+                )
+            except SRException as exc:
+                last_error = exc
+                continue
+            evidence = encode_evidence(result.stderr.decode("utf-8", errors="replace"))
+            try:
+                actual = probe(output, ffmpeg, count_frames=True)
+            except SRException as exc:
+                raise SRException(
+                    "Hardware encoder output failed its format proof. "
+                    "Try H.264/HEVC or software encode. " + str(exc)
+                ) from exc
+            if (
+                (actual.width, actual.height) != (info.width * scale, info.height * scale)
+                or actual.fps != info.fps
+                or actual.frames != 3
+            ):
+                raise SRException(
+                    "Hardware encoder changed requested dimensions, cadence or frame count. "
+                    "Try H.264/HEVC or software encode."
+                )
+            return evidence | {
+                "encoded_probe": actual.public(),
+                "probe_frames": 3,
+                "scenario": scenario,
+            }
+    assert last_error is not None
+    raise last_error
 
 
 class PipeProcess:

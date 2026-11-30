@@ -298,3 +298,36 @@ def test_auto_reports_fallback_and_strict_fails(monkeypatch, caplog):
     assert "using software" in caplog.text
     with pytest.raises(SRException, match="Strict hardware decode"):
         select_codecs(Path("ffmpeg"), Path("source"), info, VideoSettings(decode="hardware"), 2)
+
+
+def test_vfr_cfr_fps_selection_handles_iphone_rationals():
+    from npu_sr.ffmpeg import _choose_cfr_fps
+
+    # iPhone 14 Pro 60fps VFR .mov: avg=1709500/28609, nominal=60000/1001
+    assert _choose_cfr_fps(Fraction(1709500, 28609), Fraction(60000, 1001)) == Fraction(60000, 1001)
+    # Bogus timebase nominal (e.g., 1000/1) falls back to snapping near standard rate.
+    assert _choose_cfr_fps(Fraction(2991, 100), Fraction(1000, 1)) == Fraction(30000, 1001)
+    assert _choose_cfr_fps(Fraction(151, 10), Fraction(90000, 1)) == Fraction(15, 1)
+
+
+def test_hardware_encode_probe_retries_hevc_without_camera_record(monkeypatch):
+    from types import SimpleNamespace
+
+    from npu_sr.ffmpeg import hardware_encode_probe
+
+    info = VideoInfo(1920, 1080, Fraction(60000, 1001), 1.0, 60, False, "hevc")
+    actual = VideoInfo(3840, 2160, Fraction(60000, 1001), 3 / (60000 / 1001), 3, False, "hevc")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        if "-scenario" in cmd:
+            raise SRException("Generic error in an external library")
+        return SimpleNamespace(stderr=b"MFT name: 'QCOM Hardware Encoder - HEVC'")
+
+    monkeypatch.setattr("npu_sr.ffmpeg.run_tool", fake_run)
+    monkeypatch.setattr("npu_sr.ffmpeg.probe", lambda *a, **kw: actual)
+    ev = hardware_encode_probe(Path("ffmpeg"), info, 2, "hevc", "30M", ".mp4")
+    assert len(calls) == 2
+    assert ev["scenario"] is None
+    assert "QCOM Hardware Encoder - HEVC" in ev["transform"]
