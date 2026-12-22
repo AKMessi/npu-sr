@@ -445,6 +445,29 @@ def software_av1_encoder(ffmpeg: Path) -> str:
     raise SRException("This FFmpeg build has neither libsvtav1 nor libaom-av1 for software AV1.")
 
 
+def resolve_bitrate(
+    bitrate: str, width: int, height: int, fps: float | Fraction, codec: str
+) -> str:
+    """Resolve explicit FFmpeg bitrate or resolution/fps/codec-aware 'auto' target."""
+    if codec not in {"h264", "hevc", "av1"}:
+        raise SRException(f"Unsupported output codec: {codec}")
+    if bitrate.lower() != "auto":
+        if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+)?[kKmM]?", bitrate):
+            raise SRException("Bitrate must be 'auto' or a positive FFmpeg rate such as 8M.")
+        return bitrate
+    if width <= 0 or height <= 0:
+        raise SRException("Output dimensions must be positive for auto bitrate selection.")
+    bpp_30, lo, hi = {
+        "av1": (0.16, 4, 120),
+        "hevc": (0.20, 5, 140),
+        "h264": (0.28, 6, 160),
+    }[codec]
+    fps_val = max(float(fps), 1.0)
+    fps_factor = min(max((fps_val / 30.0) ** 0.75, 0.5), 3.0)
+    mbps = (width * height * 30.0 * fps_factor * bpp_30) / 1_000_000.0
+    return f"{max(lo, min(hi, round(mbps)))}M"
+
+
 def codec_args(
     codec: str,
     hardware: bool,
@@ -454,11 +477,14 @@ def codec_args(
     *,
     bit_depth: int = 8,
     scenario: str | None = "camera_record",
+    encode_preset: str = "fast",
 ) -> list[str]:
     if codec not in {"h264", "hevc", "av1"}:
         raise SRException(f"Unsupported output codec: {codec}")
     if bit_depth not in {8, 10}:
         raise SRException("Bit depth must be 8 or 10.")
+    if encode_preset not in {"fast", "medium", "slow"}:
+        raise SRException("Encode preset must be fast, medium, or slow.")
     if not re.fullmatch(r"[1-9][0-9]*(?:\.[0-9]+)?[kKmM]?", bitrate):
         raise SRException("Bitrate must be a positive FFmpeg rate such as 8M.")
     if not 0 <= quality <= 51:
@@ -481,9 +507,15 @@ def codec_args(
             args += ["-scenario", scenario]
         return args + ["-b:v", bitrate, "-pix_fmt", "nv12"]
     encoder = {"h264": "libx264", "hevc": "libx265", "av1": software_av1}[codec]
-    extra = ["-preset", "veryfast"] if codec != "av1" else ["-cpu-used", "8", "-b:v", "0"]
-    if codec == "av1" and software_av1 == "libsvtav1":
-        extra = ["-preset", "10"]
+    if codec != "av1":
+        x_preset = {"fast": "veryfast", "medium": "medium", "slow": "slow"}[encode_preset]
+        extra = ["-preset", x_preset]
+    elif software_av1 == "libsvtav1":
+        svt_preset = {"fast": "10", "medium": "6", "slow": "4"}[encode_preset]
+        extra = ["-preset", svt_preset]
+    else:
+        aom_cpu = {"fast": "8", "medium": "6", "slow": "4"}[encode_preset]
+        extra = ["-cpu-used", aom_cpu, "-b:v", "0"]
     if bit_depth == 10:
         profile = ["-profile:v", "main10"] if codec == "hevc" else []
         return ["-c:v", encoder, "-crf", str(quality), *extra, *profile, "-pix_fmt", "yuv420p10le"]
@@ -532,6 +564,7 @@ def encode_args(
     preserve_sar: bool = False,
     hdr_to_sdr: bool = False,
     scenario: str | None = "camera_record",
+    encode_preset: str = "fast",
 ) -> list[str]:
     color_flags, setparams_tokens = _color_flags(info, hdr_to_sdr=hdr_to_sdr)
     is_yuv_pipe = pixel_format in {"nv12", "yuv420p10le"}
@@ -615,6 +648,7 @@ def encode_args(
             software_av1,
             bit_depth=bit_depth,
             scenario=scenario,
+            encode_preset=encode_preset,
         )
         # Media Foundation supplies the AV1 sequence header in-band. Matroska
         # requires codec private data: extract it before muxing, without recoding.

@@ -11,6 +11,29 @@ from . import __version__
 from .errors import SRException
 from .model import MODELS, model_directory, model_spec, resolve_model
 
+VIDEO_PRESETS = (
+    "quality",
+    "balanced",
+    "realtime",
+    "turbo",
+    "rgb-quality",
+    "4x",
+    "anime",
+    "restore",
+    "fast-quality",
+    "ultra",
+    "cinema",
+    "ceiling",
+    "restore-2x",
+    "4x-fast",
+    "4x-quality",
+    "4x-ultra",
+    "4x-ceiling",
+    "anime-2x",
+    "anime-pro",
+    "restore-pro",
+)
+
 
 def positive(value: str) -> int:
     number = int(value)
@@ -153,9 +176,19 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Tone-map HDR10/HLG input (Hable -> BT.709 SDR) before neural enhancement",
     )
-    video.add_argument("--bitrate", default="8M", help="Hardware encoder target rate")
+    video.add_argument(
+        "--bitrate",
+        default=None,
+        help="Hardware encoder target rate (e.g. 8M, 20M, or 'auto' for resolution/fps scaling)",
+    )
     video.add_argument(
         "--quality", type=int, default=20, help="Software CRF, 0–51 (lower is better)"
+    )
+    video.add_argument(
+        "--encode-preset",
+        choices=["fast", "medium", "slow"],
+        default=None,
+        help="Software encoder speed/efficiency preset (fast=default, medium, slow=archival)",
     )
     video.add_argument("--ffmpeg", type=Path)
     video.add_argument("--cache-dir", type=Path)
@@ -167,19 +200,7 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Decode every frame again for a forensic timestamp/count audit (slower)",
     )
-    video.add_argument(
-        "--preset",
-        choices=[
-            "quality",
-            "balanced",
-            "realtime",
-            "turbo",
-            "rgb-quality",
-            "4x",
-            "anime",
-            "restore",
-        ],
-    )
+    video.add_argument("--preset", choices=list(VIDEO_PRESETS))
     video.add_argument("--frame-format", choices=["rgb24", "nv12"])
     video.add_argument(
         "--npu-performance",
@@ -229,21 +250,11 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--image-ext", choices=[".png", ".jpg", ".jpeg", ".webp"])
     batch.add_argument("--video-ext", choices=[".mp4", ".mkv"])
     batch.add_argument("--model", default=None)
-    batch.add_argument(
-        "--preset",
-        choices=[
-            "quality",
-            "balanced",
-            "realtime",
-            "turbo",
-            "rgb-quality",
-            "4x",
-            "anime",
-            "restore",
-        ],
-    )
+    batch.add_argument("--preset", choices=list(VIDEO_PRESETS))
     batch.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"], default="auto")
     batch.add_argument("--codec", choices=["h264", "hevc", "av1"])
+    batch.add_argument("--bitrate", default=None)
+    batch.add_argument("--encode-preset", choices=["fast", "medium", "slow"], default=None)
     batch.add_argument("--bit-depth", type=int, choices=[8, 10], default=8)
     batch.add_argument("--audio", choices=["copy", "all", "none"], default="copy")
     batch.add_argument("--subtitles", choices=["none", "copy"], default="none")
@@ -751,6 +762,8 @@ def _batch(args: argparse.Namespace) -> int:
         "model": args.model,
         "device": args.device,
         "codec": args.codec,
+        "bitrate": args.bitrate,
+        "encode_preset": args.encode_preset,
         "bit_depth": args.bit_depth,
         "audio": args.audio,
         "subtitles": args.subtitles,

@@ -28,6 +28,7 @@ from .ffmpeg import (
     hardware_encode_probe,
     probe,
     read_frame,
+    resolve_bitrate,
     run_tool,
     software_av1_encoder,
     tool_path,
@@ -75,6 +76,7 @@ class VideoSettings:
     hdr_to_sdr: bool = False
     ensemble: int = 1
     temporal_stabilize: float = 0.0
+    encode_preset: str = "fast"
 
 
 PRESETS = {
@@ -141,6 +143,105 @@ PRESETS = {
         "pipeline_depth": 2,
         "codec": "av1",
     },
+    "fast-quality": {
+        "model": "quicksrnet-large-rgb-x2-int8",
+        "frame_format": "rgb24",
+        "npu_performance": "burst",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "ultra": {
+        "model": "span-ch52-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "cinema": {
+        "model": "safmn-l-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "ensemble": 2,
+        "bitrate": "auto",
+    },
+    "ceiling": {
+        "model": "realplksr-ln-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "ensemble": 2,
+        "bitrate": "auto",
+    },
+    "restore-2x": {
+        "model": "span-nomos-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "4x-fast": {
+        "model": "quicksrnet-large-rgb-x4-int8",
+        "frame_format": "rgb24",
+        "npu_performance": "burst",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "4x-quality": {
+        "model": "span-ch52-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "4x-ultra": {
+        "model": "safmn-l-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "4x-ceiling": {
+        "model": "realplksr-ln-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "ensemble": 4,
+        "bitrate": "auto",
+    },
+    "anime-2x": {
+        "model": "realesr-animevideo-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "anime-pro": {
+        "model": "realesrgan-x4-anime-6b",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "restore-pro": {
+        "model": "realesrgan-x4plus",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
 }
 
 
@@ -167,6 +268,10 @@ def select_codecs(
         if mode not in {"auto", "hardware", "software"}:
             raise SRException(f"Invalid {kind} mode: {mode}")
 
+    effective_bitrate = resolve_bitrate(
+        settings.bitrate, info.width * scale, info.height * scale, info.fps, settings.codec
+    )
+
     def _probe_one(kind: str) -> tuple[bool, dict]:
         mode = getattr(settings, kind)
         if kind == "encode" and settings.bit_depth == 10:
@@ -187,7 +292,7 @@ def select_codecs(
                 result = hardware_decode_probe(ffmpeg, source)
             else:
                 result = hardware_encode_probe(
-                    ffmpeg, info, scale, settings.codec, settings.bitrate, container
+                    ffmpeg, info, scale, settings.codec, effective_bitrate, container
                 )
             return True, result
         except SRException as exc:
@@ -261,6 +366,8 @@ def process_video(
         raise SRException("Subtitles mode must be copy or none.")
     if settings.bit_depth not in {8, 10}:
         raise SRException("Bit depth must be 8 or 10.")
+    if settings.encode_preset not in {"fast", "medium", "slow"}:
+        raise SRException("Encode preset must be fast, medium, or slow.")
     validate_ensemble(settings.ensemble)
     validate_temporal_stabilize(settings.temporal_stabilize)
     if settings.bit_depth == 10:
@@ -308,6 +415,9 @@ def process_video(
     if settings.ensemble > 1 and preview_spec.input_channels in {2, 6}:
         raise SRException("Geometric self-ensemble (--ensemble > 1) requires a spatial model.")
     scale = preview_spec.scale
+    effective_bitrate = resolve_bitrate(
+        settings.bitrate, info.width * scale, info.height * scale, info.fps, settings.codec
+    )
 
     frame_format = settings.frame_format
     if preview_spec.color_space == "rgb" and frame_format == "nv12":
@@ -653,6 +763,8 @@ def process_video(
         hardware_scenario = codec_evidence["encode"].get("scenario", "camera_record")
         if hardware_encode and hardware_scenario != "camera_record":
             enc_kwargs["scenario"] = hardware_scenario
+        if settings.encode_preset != "fast":
+            enc_kwargs["encode_preset"] = settings.encode_preset
         encode_pixel_format = frame_format
         if high_bit_out and runtime.backend == "npu" and runtime.out_dtype == "uint16":
             encode_pixel_format = "rgb48le" if frame_format == "rgb24" else "yuv420p10le"
@@ -666,7 +778,7 @@ def process_video(
                 settings.codec,
                 hardware_encode,
                 settings.audio,
-                settings.bitrate,
+                effective_bitrate,
                 settings.quality,
                 encode_pixel_format,
                 software_av1,
@@ -838,7 +950,9 @@ def process_video(
             "temporal_state": temporal_state,
             "codec_evidence": codec_evidence,
             "codec": settings.codec,
-            "bitrate": settings.bitrate if hardware_encode else None,
+            "bitrate": effective_bitrate if hardware_encode else None,
+            "bitrate_requested": settings.bitrate if hardware_encode else None,
+            "encode_preset": settings.encode_preset if not hardware_encode else None,
             "frame_format": settings.frame_format,
             "neural_strength": settings.neural_strength,
             "ensemble": settings.ensemble,
