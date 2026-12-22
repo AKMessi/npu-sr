@@ -112,6 +112,12 @@ def parser() -> argparse.ArgumentParser:
     for sub in (upscale, denoise):
         sub.add_argument("-o", "--output", type=Path, default=Path("output.png"))
         sub.add_argument("--comparison-dir", type=Path, help="Save original and enhanced PNGs")
+        sub.add_argument(
+            "--face-restore",
+            type=float,
+            default=0.0,
+            help="100%%-NPU YuNet+GFPGANv1.4 face restoration fidelity weight (0.0=off to 1.0)",
+        )
     upscale.add_argument(
         "--denoise-strength",
         type=float,
@@ -279,6 +285,11 @@ def parser() -> argparse.ArgumentParser:
         help="Motion-compensated 3-frame [t-1,t,t+1] VSR burst fusion strength (0.0=off to 1.0)",
     )
     video.add_argument(
+        "--face-restore",
+        type=float,
+        help="100%%-NPU YuNet+GFPGANv1.4 face restoration fidelity weight (0.0=off to 1.0)",
+    )
+    video.add_argument(
         "--resume",
         action="store_true",
         help="Crash-safe keyframe-aligned segmented processing with atomic resume checkpoints",
@@ -321,6 +332,7 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--ensemble", type=int, choices=[1, 2, 4])
     batch.add_argument("--temporal-stabilize", type=float)
     batch.add_argument("--multi-frame", type=float)
+    batch.add_argument("--face-restore", type=float, default=0.0)
     batch.add_argument("--resume", action="store_true")
     batch.add_argument("--segment-seconds", type=positive, default=60)
     batch.add_argument("--ffmpeg", type=Path)
@@ -500,6 +512,28 @@ def _upscale(args: argparse.Namespace) -> int:
     output, tile_count = enhance_image(
         image, runtime, fast_plan=fast_plan, timings=phases, ensemble=ensemble
     )
+    face_restore = getattr(args, "face_restore", 0.0) or 0.0
+    face_ms = 0.0
+    face_restorer = None
+    if face_restore > 0.0:
+        import numpy as np
+        from PIL import Image
+
+        from .face_restore import FaceRestorer
+
+        face_started = perf_counter()
+        face_restorer = FaceRestorer(
+            weight=face_restore,
+            device=args.device,
+            cache_dir=args.cache_dir,
+            verbose=args.verbose,
+        )
+        alpha_ch = output.getchannel("A") if "A" in output.getbands() else None
+        rgb_arr = np.asarray(output.convert("RGB"), dtype=np.uint8)
+        output = Image.fromarray(face_restorer.restore_rgb(rgb_arr), mode="RGB")
+        if alpha_ch is not None:
+            output.putalpha(alpha_ch)
+        face_ms = (perf_counter() - face_started) * 1000
     preprocessing_ms = phases.get("preprocessing_ms", 0.0)
     inference_ms = phases.get("inference_ms", 0.0)
     postprocessing_ms = phases.get("postprocessing_ms", 0.0)
@@ -535,6 +569,11 @@ def _upscale(args: argparse.Namespace) -> int:
     )
     if ensemble > 1:
         print(f"Ensemble:   {ensemble}× geometric self-ensemble")
+    if face_restorer is not None:
+        print(
+            f"Faces:      {face_restorer.faces_restored} restored "
+            f"({face_ms:.1f} ms, {face_restorer.backend.upper()}, weight={face_restore})"
+        )
     print(f"Inference:  {inference_ms:.1f} ms ({tile_count} tiles)")
     print(f"Startup:    {runtime.startup_ms:.0f} ms (includes NPU proof when selected)")
     print(f"Load:       {load_ms:.1f} ms")
@@ -704,10 +743,9 @@ def _video(args: argparse.Namespace) -> int:
         if args.command == "video"
         else {"include_audit_hashes": True}
     )
-    if (
-        overrides.get("frame_format") is None
-        and overrides.get("model") in MODELS
-        and MODELS[overrides["model"]].color_space == "rgb"
+    if overrides.get("frame_format") is None and (
+        (overrides.get("model") in MODELS and MODELS[overrides["model"]].color_space == "rgb")
+        or (overrides.get("face_restore") or 0.0) > 0.0
     ):
         overrides["frame_format"] = "rgb24"
     settings = settings_for_preset(preset, overrides)
@@ -740,6 +778,8 @@ def _video(args: argparse.Namespace) -> int:
         extras.append(f"precision={p_str}")
     if settings.multi_frame > 0.0:
         extras.append(f"multi_frame={settings.multi_frame}")
+    if settings.face_restore > 0.0:
+        extras.append(f"face_restore={settings.face_restore}")
     extra_str = ("; " + "; ".join(extras)) if extras else ""
     print(
         f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}{extra_str}; "
@@ -861,6 +901,7 @@ def _batch(args: argparse.Namespace) -> int:
         "ensemble": args.ensemble,
         "temporal_stabilize": args.temporal_stabilize,
         "multi_frame": args.multi_frame,
+        "face_restore": args.face_restore if args.face_restore > 0.0 else None,
         "ffmpeg": args.ffmpeg,
         "cache_dir": args.cache_dir,
         "include_audit_hashes": False,
@@ -908,6 +949,7 @@ def _batch(args: argparse.Namespace) -> int:
         denoise_strength=args.denoise_strength,
         ensemble=args.ensemble or video_settings.ensemble,
         precision=args.precision,
+        face_restore=args.face_restore,
         video_settings=video_settings if isinstance(video_settings, VideoSettings) else None,
         resume_video=args.resume,
         segment_seconds=args.segment_seconds,

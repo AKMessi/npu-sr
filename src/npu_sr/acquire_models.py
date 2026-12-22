@@ -1,6 +1,7 @@
 """Pinned, small upstream models rebuilt into static ONNX graphs using NumPy."""
 
 import json
+import logging
 import struct
 import urllib.request
 from pathlib import Path
@@ -533,6 +534,12 @@ def acquire_blended_rrdb(directory: Path, denoise_strength: float) -> Path:
         path = model_path(directory, "realesrnet-x4plus")
         return path if path.is_file() else acquire_model("realesrnet-x4plus", directory)
     spec = model_spec("realesrgan-x4plus")
+    logging.getLogger(__name__).warning(
+        "Weight-space DNI on 23-block RRDBNet (realesrgan-x4plus --denoise-strength %.2f) "
+        "can introduce a slight dark-region tint; for neutral color restoration try "
+        "nomos2-esrgan-x4 or clear-reality-soft-x4.",
+        denoise_strength,
+    )
     directory.mkdir(parents=True, exist_ok=True)
     gan_source, gan_digest = SOURCES["RRDBNet-x4plus"]
     net_source, net_digest = SOURCES["RRDBNet-esrnet-x4"]

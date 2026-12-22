@@ -86,6 +86,7 @@ class VideoSettings:
     precision: str = "fp16"
     stage2_precision: str | None = None
     multi_frame: float = 0.0
+    face_restore: float = 0.0
 
 
 PRESETS = {
@@ -443,10 +444,12 @@ def process_video(
         raise SRException("Encode preset must be fast, medium, or slow.")
     validate_ensemble(settings.ensemble)
     validate_temporal_stabilize(settings.temporal_stabilize)
+    from .face_restore import validate_face_restore
     from .multiframe import MultiFrameFuser, multiframe_stream, validate_multi_frame
     from .quantize import validate_precision
 
     validate_multi_frame(settings.multi_frame)
+    validate_face_restore(settings.face_restore)
 
     prec1 = validate_precision(settings.precision)
     prec2 = (
@@ -536,6 +539,13 @@ def process_video(
         raise SRException("Native RGB models require --frame-format rgb24.")
     if stage2_spec is not None and frame_format != "rgb24":
         raise SRException("Chained --stage2-model requires --frame-format rgb24.")
+    if settings.face_restore > 0.0:
+        if frame_format != "rgb24":
+            raise SRException("Face restoration (--face-restore) requires --frame-format rgb24.")
+        if settings.bit_depth != 8:
+            raise SRException(
+                "Face restoration (--face-restore) requires 8-bit output (--bit-depth 8)."
+            )
 
     # Decide if we can activate the zero-copy NHWC uint8-I/O QNN HTP fast path.
     fast_plan = None
@@ -923,6 +933,18 @@ def process_video(
         w2_tensor = np.full(stage2_runtime.input_shape, w2_fill, stage2_runtime.np_dtype)
         for _ in range(3):
             stage2_runtime.run(w2_tensor)
+    face_restorer = None
+    if settings.face_restore > 0.0:
+        from .face_restore import FaceRestorer
+
+        face_restorer = FaceRestorer(
+            weight=settings.face_restore,
+            device=settings.device,
+            cache_dir=settings.cache_dir,
+            performance_mode=settings.npu_performance,
+            temporal_smooth=0.35,
+            verbose=settings.verbose,
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(f".{output.stem}-{uuid.uuid4().hex}.partial{output.suffix}")
     startup_ms = (perf_counter() - initialization) * 1000
@@ -958,9 +980,23 @@ def process_video(
             if child and child.process.poll() is None:
                 child.process.kill()
 
+    def _apply_face_restore(
+        data: bytes, timings: dict[str, float]
+    ) -> tuple[bytes, dict[str, float]]:
+        if face_restorer is None:
+            return data, timings
+        t_face = perf_counter()
+        rgb_hr = np.frombuffer(data, dtype=np.uint8).reshape(raw_out_h, raw_out_w, 3)
+        restored_hr = face_restorer.restore_rgb(rgb_hr)
+        if restored_hr is not rgb_hr:
+            data = restored_hr.tobytes()
+        timings["face_restore_ms"] = (perf_counter() - t_face) * 1000
+        return data, timings
+
     def enhance(raw: bytes) -> tuple[bytes, dict[str, float]]:
         if planar:
-            return planar.process(raw)
+            data, timings = planar.process(raw)
+            return _apply_face_restore(data, timings)
         image = Image.frombytes("RGB", (info.width, info.height), raw)
         if runtime.spec.color_space == "rgb":
             timings: dict[str, float] = {}
@@ -982,8 +1018,8 @@ def process_video(
                 rgb_stabilizer.apply(
                     np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3), arr_out
                 )
-                return arr_out.tobytes(), timings
-            return out_img.tobytes(), timings
+                return _apply_face_restore(arr_out.tobytes(), timings)
+            return _apply_face_restore(out_img.tobytes(), timings)
         before = perf_counter()
         prepared = preprocess(image, runtime.spec)
         timings = {"preprocessing_ms": (perf_counter() - before) * 1000}
@@ -999,7 +1035,7 @@ def process_video(
         else:
             data = out_img.tobytes()
         timings["postprocessing_ms"] = (perf_counter() - before) * 1000
-        return data, timings
+        return _apply_face_restore(data, timings)
 
     def record(count: int, timings: dict[str, float]) -> None:
         nonlocal completed
@@ -1337,6 +1373,8 @@ def process_video(
             "ensemble": settings.ensemble,
             "multi_frame": settings.multi_frame,
             "multi_frame_fusion": mf_fuser.evidence() if mf_fuser is not None else None,
+            "face_restore": settings.face_restore,
+            "face_restoration": face_restorer.evidence() if face_restorer is not None else None,
             "temporal_stabilize": settings.temporal_stabilize,
             "temporal_stabilization": stabilizer_evidence,
             "preset": settings.preset,

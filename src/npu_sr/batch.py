@@ -100,6 +100,7 @@ def process_batch(
     denoise_strength: float | None = None,
     ensemble: int = 1,
     precision: str = "fp16",
+    face_restore: float = 0.0,
     video_settings: VideoSettings | None = None,
     resume_video: bool = False,
     segment_seconds: int = 60,
@@ -141,6 +142,16 @@ def process_batch(
 
     # Bounded LRU cache of warm (Runtime, TilePlan) keyed by (width, height).
     sessions: OrderedDict[tuple[int, int], tuple[Any, Any]] = OrderedDict()
+    face_restorer = None
+    if face_restore > 0.0 and any(kind == "image" for _, _, kind in items):
+        from .face_restore import FaceRestorer
+
+        face_restorer = FaceRestorer(
+            weight=face_restore,
+            device=device,
+            cache_dir=cache_dir,
+            verbose=verbose,
+        )
     results: list[dict[str, Any]] = []
     succeeded = 0
     skipped = 0
@@ -225,6 +236,15 @@ def process_batch(
                 enhanced, tiles = enhance_image(
                     img, runtime, fast_plan=plan, timings=timings, ensemble=ensemble
                 )
+                if face_restorer is not None:
+                    import numpy as np
+                    from PIL import Image
+
+                    alpha_ch = enhanced.getchannel("A") if "A" in enhanced.getbands() else None
+                    rgb_arr = np.asarray(enhanced.convert("RGB"), dtype=np.uint8)
+                    enhanced = Image.fromarray(face_restorer.restore_rgb(rgb_arr), mode="RGB")
+                    if alpha_ch is not None:
+                        enhanced.putalpha(alpha_ch)
                 save_image(enhanced, dst)
                 elapsed_ms = (perf_counter() - item_started) * 1000
                 row = {
