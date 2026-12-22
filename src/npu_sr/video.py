@@ -28,7 +28,9 @@ from .ffmpeg import (
     hardware_encode_probe,
     probe,
     read_frame,
+    resolve_audio_mode,
     resolve_bitrate,
+    resolve_target_dimensions,
     run_tool,
     software_av1_encoder,
     tool_path,
@@ -77,6 +79,10 @@ class VideoSettings:
     ensemble: int = 1
     temporal_stabilize: float = 0.0
     encode_preset: str = "fast"
+    stage2_model: str | None = None
+    target: str | None = None
+    pillarbox: bool = False
+    color_standard: str = "preserve"
 
 
 PRESETS = {
@@ -242,6 +248,16 @@ PRESETS = {
         "codec": "av1",
         "bitrate": "auto",
     },
+    "restore-cinema": {
+        "model": "realesrgan-x2plus",
+        "stage2_model": "span-ch52-x2",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "temporal_stabilize": 0.25,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
 }
 
 
@@ -262,15 +278,16 @@ def select_codecs(
     settings: VideoSettings,
     scale: int,
     container: str = ".mp4",
+    *,
+    out_size: tuple[int, int] | None = None,
 ) -> tuple[bool, bool, dict]:
     for kind in ("decode", "encode"):
         mode = getattr(settings, kind)
         if mode not in {"auto", "hardware", "software"}:
             raise SRException(f"Invalid {kind} mode: {mode}")
 
-    effective_bitrate = resolve_bitrate(
-        settings.bitrate, info.width * scale, info.height * scale, info.fps, settings.codec
-    )
+    eff_w, eff_h = out_size if out_size is not None else (info.width * scale, info.height * scale)
+    effective_bitrate = resolve_bitrate(settings.bitrate, eff_w, eff_h, info.fps, settings.codec)
 
     def _probe_one(kind: str) -> tuple[bool, dict]:
         mode = getattr(settings, kind)
@@ -291,8 +308,19 @@ def select_codecs(
             if kind == "decode":
                 result = hardware_decode_probe(ffmpeg, source)
             else:
+                probe_kw = (
+                    {"out_size": (eff_w, eff_h)}
+                    if (eff_w, eff_h) != (info.width * scale, info.height * scale)
+                    else {}
+                )
                 result = hardware_encode_probe(
-                    ffmpeg, info, scale, settings.codec, effective_bitrate, container
+                    ffmpeg,
+                    info,
+                    scale,
+                    settings.codec,
+                    effective_bitrate,
+                    container,
+                    **probe_kw,
                 )
             return True, result
         except SRException as exc:
@@ -360,8 +388,10 @@ def process_video(
         raise SRException("Video output already exists. Use --overwrite deliberately.")
     if output.suffix.lower() not in {".mp4", ".mkv"}:
         raise SRException("Video output must be MP4 or MKV.")
-    if settings.audio not in {"copy", "all", "none"}:
-        raise SRException("Audio mode must be copy, all, or none.")
+    if settings.audio not in {"copy", "all", "aac", "auto", "none"}:
+        raise SRException("Audio mode must be copy, all, aac, auto, or none.")
+    if settings.color_standard not in {"preserve", "bt709"}:
+        raise SRException("Color standard must be preserve or bt709.")
     if settings.subtitles not in {"none", "copy"}:
         raise SRException("Subtitles mode must be copy or none.")
     if settings.bit_depth not in {8, 10}:
@@ -410,23 +440,50 @@ def process_video(
         model_file = resolve_model(settings.model)
     preview_manifest = validate_model(model_file)
     preview_spec = manifest_spec(preview_manifest)
-    if preview_spec.task != "upscale" or preview_spec.scale not in {2, 4}:
-        raise SRException("Video requires a 2x or 4x super-resolution model.")
+    if preview_spec.scale not in {1, 2, 4}:
+        raise SRException("Video requires a 1x, 2x, or 4x enhancement model.")
+    if preview_spec.task not in {"upscale", "denoise"}:
+        raise SRException("Video requires a super-resolution or denoising model.")
     if settings.ensemble > 1 and preview_spec.input_channels in {2, 6}:
         raise SRException("Geometric self-ensemble (--ensemble > 1) requires a spatial model.")
-    scale = preview_spec.scale
+
+    stage2_file: Path | None = None
+    stage2_manifest: dict | None = None
+    stage2_spec = None
+    if settings.stage2_model is not None:
+        stage2_file = resolve_model(settings.stage2_model)
+        stage2_manifest = validate_model(stage2_file)
+        stage2_spec = manifest_spec(stage2_manifest)
+        if preview_spec.color_space != "rgb" or stage2_spec.color_space != "rgb":
+            raise SRException("Chained --stage2-model requires native RGB models for both stages.")
+        if stage2_spec.scale not in {1, 2, 4}:
+            raise SRException("Stage 2 model must be a 1x, 2x, or 4x model.")
+
+    scale1 = preview_spec.scale
+    scale2 = stage2_spec.scale if stage2_spec is not None else 1
+    scale = scale1 * scale2
+    raw_out_w, raw_out_h = info.width * scale, info.height * scale
+    target_w, target_h, pad_box = resolve_target_dimensions(
+        settings.target, raw_out_w, raw_out_h, pillarbox=settings.pillarbox
+    )
+    final_size = pad_box if pad_box is not None else (target_w, target_h)
     effective_bitrate = resolve_bitrate(
-        settings.bitrate, info.width * scale, info.height * scale, info.fps, settings.codec
+        settings.bitrate, final_size[0], final_size[1], info.fps, settings.codec
     )
 
     frame_format = settings.frame_format
     if preview_spec.color_space == "rgb" and frame_format == "nv12":
         raise SRException("Native RGB models require --frame-format rgb24.")
+    if stage2_spec is not None and frame_format != "rgb24":
+        raise SRException("Chained --stage2-model requires --frame-format rgb24.")
 
     # Decide if we can activate the zero-copy NHWC uint8-I/O QNN HTP fast path.
     fast_plan = None
     derived_graph = None
     derived_key = None
+    stage2_fast_plan = None
+    stage2_derived_graph = None
+    stage2_derived_key = None
     apply_hdr_tonemap = settings.hdr_to_sdr and info.is_hdr
     nv12_limited_range = True if apply_hdr_tonemap else (info.color_range != "pc")
     use_fast_nv12 = (
@@ -444,18 +501,29 @@ def process_video(
         and preview_spec.color_space == "rgb"
         and preview_spec.input_channels == 3
     )
-    high_bit_out = settings.bit_depth == 10 and not preview_spec.quantized
-    want_u16_graph = (high_bit_out or settings.ensemble > 1) and not preview_spec.quantized
+    final_spec = stage2_spec if stage2_spec is not None else preview_spec
+    high_bit_out = settings.bit_depth == 10 and not final_spec.quantized
+    want_u16_stage1 = (
+        (high_bit_out or settings.ensemble > 1)
+        and stage2_spec is None
+        and not preview_spec.quantized
+    )
+    want_u16_stage2 = (
+        stage2_spec is not None
+        and (high_bit_out or settings.ensemble > 1)
+        and not stage2_spec.quantized
+    )
     graph_out_bits = 8
+    stage2_graph_out_bits = 8
     if use_fast_nv12 or use_fast_rgb:
         from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
 
+        graph_cache_root = settings.cache_dir or (
+            Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
+        )
         if can_specialize_nhwc(model_file):
             fast_plan = plan_nhwc_geometry(info.width, info.height, preview_spec)
-            graph_cache_root = settings.cache_dir or (
-                Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
-            )
-            graph_out_bits = (16 if use_fast_rgb else 10) if want_u16_graph else 8
+            graph_out_bits = (16 if use_fast_rgb else 10) if want_u16_stage1 else 8
             derived_graph, derived_key = build_nhwc_onnx(
                 model_file,
                 preview_manifest["sha256"],
@@ -467,6 +535,27 @@ def process_video(
                 limited_range=nv12_limited_range if use_fast_nv12 else False,
                 out_bit_depth=graph_out_bits,
             )
+        if (
+            stage2_file is not None
+            and stage2_manifest is not None
+            and stage2_spec is not None
+            and use_fast_rgb
+            and can_specialize_nhwc(stage2_file)
+        ):
+            mid_w, mid_h = info.width * scale1, info.height * scale1
+            stage2_fast_plan = plan_nhwc_geometry(mid_w, mid_h, stage2_spec)
+            stage2_graph_out_bits = 16 if want_u16_stage2 else 8
+            stage2_derived_graph, stage2_derived_key = build_nhwc_onnx(
+                stage2_file,
+                stage2_manifest["sha256"],
+                stage2_spec,
+                stage2_fast_plan.tile_height,
+                stage2_fast_plan.tile_width,
+                graph_cache_root,
+                io_dtype="uint8",
+                limited_range=False,
+                out_bit_depth=stage2_graph_out_bits,
+            )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
     # query with NPU/ORT session initialization on the main thread (COM/WinRT safe).
@@ -477,43 +566,72 @@ def process_video(
             .splitlines()[0]
         )
 
-    def _init_runtime() -> Runtime:
-        if derived_graph is not None and fast_plan is not None:
-            in_ch = preview_spec.input_channels
-            out_ch = preview_spec.out_channels
-            in_shape = [1, fast_plan.tile_height, fast_plan.tile_width, in_ch]
-            out_shape = [1, fast_plan.tile_height * scale, fast_plan.tile_width * scale, out_ch]
+    def _build_runtime(
+        m_file: Path,
+        m_spec,
+        m_derived: Path | None,
+        m_plan,
+        m_key: str | None,
+        m_out_bits: int,
+    ) -> Runtime:
+        if m_derived is not None and m_plan is not None:
+            in_ch = m_spec.input_channels
+            out_ch = m_spec.out_channels
+            in_shape = [1, m_plan.tile_height, m_plan.tile_width, in_ch]
+            out_shape = [
+                1,
+                m_plan.tile_height * m_spec.scale,
+                m_plan.tile_width * m_spec.scale,
+                out_ch,
+            ]
             rt = Runtime(
-                model_file,
+                m_file,
                 settings.device,
                 settings.verbose,
                 settings.cache_dir,
                 settings.npu_performance,
-                override_graph=derived_graph,
+                override_graph=m_derived,
                 input_shape=in_shape,
                 output_shape=out_shape,
                 io_dtype="uint8",
-                out_dtype="uint16" if graph_out_bits != 8 else "uint8",
+                out_dtype="uint16" if m_out_bits != 8 else "uint8",
                 layout="nhwc",
-                graph_key=derived_key,
+                graph_key=m_key,
             )
             if rt.backend == "npu":
                 return rt
-            # Auto fell back to CPU: rebuild standard CPU runtime on original float32 graph.
             return Runtime(
-                model_file,
+                m_file,
                 "cpu",
                 settings.verbose,
                 settings.cache_dir,
                 settings.npu_performance,
             )
         return Runtime(
-            model_file,
+            m_file,
             settings.device,
             settings.verbose,
             settings.cache_dir,
             settings.npu_performance,
         )
+
+    def _init_runtime() -> tuple[Runtime, Runtime | None]:
+        rt1 = _build_runtime(
+            model_file, preview_spec, derived_graph, fast_plan, derived_key, graph_out_bits
+        )
+        rt2 = (
+            _build_runtime(
+                stage2_file,
+                stage2_spec,
+                stage2_derived_graph,
+                stage2_fast_plan,
+                stage2_derived_key,
+                stage2_graph_out_bits,
+            )
+            if stage2_file is not None and stage2_spec is not None
+            else None
+        )
+        return rt1, rt2
 
     def _inspect_input() -> dict:
         if settings.allow_vfr:
@@ -531,7 +649,8 @@ def process_video(
     # For heavy models, run fast packet timeline inspection first so VFR/corrupt inputs
     # fail in ~0.1s instead of after a 30-60s cold QNN compile, and serialize hardware
     # codec probes after NPU init.
-    defer_codec_probe = preview_spec.halo >= 12 and settings.device != "cpu"
+    max_halo = max(preview_spec.halo, stage2_spec.halo if stage2_spec is not None else 0)
+    defer_codec_probe = max_halo >= 12 and settings.device != "cpu"
     preflight_timeline = defer_codec_probe and not settings.verify_full
     input_validation = _inspect_input() if preflight_timeline else None
     with ThreadPoolExecutor(max_workers=3) as init_pool:
@@ -540,11 +659,18 @@ def process_video(
             None
             if defer_codec_probe
             else init_pool.submit(
-                select_codecs, ffmpeg, source, info, settings, scale, output.suffix.lower()
+                select_codecs,
+                ffmpeg,
+                source,
+                info,
+                settings,
+                scale,
+                output.suffix.lower(),
+                out_size=final_size,
             )
         )
         version_future = init_pool.submit(_ffmpeg_version)
-        runtime = _init_runtime()
+        runtime, stage2_runtime = _init_runtime()
         if timeline_future is not None:
             input_validation = timeline_future.result()
         assert input_validation is not None
@@ -553,16 +679,59 @@ def process_video(
             hardware_decode, hardware_encode, codec_evidence = codec_future.result()
         else:
             hardware_decode, hardware_encode, codec_evidence = select_codecs(
-                ffmpeg, source, info, settings, scale, output.suffix.lower()
+                ffmpeg,
+                source,
+                info,
+                settings,
+                scale,
+                output.suffix.lower(),
+                out_size=final_size,
             )
 
     source_frames = input_validation["count"]
-    if runtime.spec.task != "upscale" or runtime.spec.scale not in {2, 4}:
-        raise SRException("Video requires a 2x or 4x super-resolution model.")
-    scale = runtime.spec.scale
+    if runtime.spec.scale not in {1, 2, 4}:
+        raise SRException("Video requires a 1x, 2x, or 4x enhancement model.")
+    scale1 = runtime.spec.scale
+    scale2 = stage2_runtime.spec.scale if stage2_runtime is not None else 1
+    scale = scale1 * scale2
     ring_slots = settings.pipeline_depth + 4
     planar = None
-    if frame_format == "nv12":
+    if stage2_runtime is not None:
+        if (
+            runtime.backend == "npu"
+            and stage2_runtime.backend == "npu"
+            and runtime.io_dtype == "uint8"
+            and stage2_runtime.io_dtype == "uint8"
+            and fast_plan is not None
+            and stage2_fast_plan is not None
+        ):
+            from .planar import ChainedRGBVideoEnhancer, FastRGBVideoEnhancer
+
+            mid_info = replace(info, width=info.width * scale1, height=info.height * scale1)
+            enh1 = FastRGBVideoEnhancer(
+                info,
+                runtime,
+                fast_plan,
+                ring_size=None,
+                ensemble=1,
+                temporal_stabilize=settings.temporal_stabilize,
+                target_bit_depth=8,
+                graph_out_bits=8,
+            )
+            enh2 = FastRGBVideoEnhancer(
+                mid_info,
+                stage2_runtime,
+                stage2_fast_plan,
+                ring_size=ring_slots,
+                ensemble=settings.ensemble,
+                temporal_stabilize=round(settings.temporal_stabilize * 0.6, 3)
+                if settings.temporal_stabilize > 0
+                else 0.0,
+                target_bit_depth=10 if high_bit_out else 8,
+                graph_out_bits=stage2_graph_out_bits,
+            )
+            planar = ChainedRGBVideoEnhancer(enh1, enh2)
+    elif frame_format == "nv12":
         from .planar import FastNV12Enhancer, NV12Enhancer
 
         enh_info = replace(info, color_range="tv") if apply_hdr_tonemap else info
@@ -636,19 +805,29 @@ def process_video(
     warmup_tensor = np.full(runtime.input_shape, warmup_fill, runtime.np_dtype)
     for _ in range(3):
         runtime.run(warmup_tensor)
+    if stage2_runtime is not None:
+        w2_fill = 128 if stage2_runtime.io_dtype == "uint8" else 0.5
+        w2_tensor = np.full(stage2_runtime.input_shape, w2_fill, stage2_runtime.np_dtype)
+        for _ in range(3):
+            stage2_runtime.run(w2_tensor)
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(f".{output.stem}-{uuid.uuid4().hex}.partial{output.suffix}")
     startup_ms = (perf_counter() - initialization) * 1000
+    model_display = (
+        f"{runtime.spec.identifier} -> {stage2_runtime.spec.identifier}"
+        if stage2_runtime is not None
+        else runtime.spec.identifier
+    )
     if initialized:
         initialized(
             {
                 "input": info.public(),
                 "source_frames": source_frames,
-                "model": runtime.spec.identifier,
+                "model": model_display,
                 "backend": runtime.label,
                 "codec_evidence": codec_evidence,
                 "codec": settings.codec,
-                "output_resolution": [info.width * scale, info.height * scale],
+                "output_resolution": list(final_size),
             }
         )
     phases: defaultdict[str, deque[float]] = defaultdict(lambda: deque(maxlen=8192))
@@ -672,7 +851,19 @@ def process_video(
         image = Image.frombytes("RGB", (info.width, info.height), raw)
         if runtime.spec.color_space == "rgb":
             timings: dict[str, float] = {}
-            out_img, _ = enhance_image(image, runtime, timings=timings, ensemble=settings.ensemble)
+            out_img, _ = enhance_image(
+                image,
+                runtime,
+                timings=timings,
+                ensemble=1 if stage2_runtime is not None else settings.ensemble,
+            )
+            if stage2_runtime is not None:
+                t2: dict[str, float] = {}
+                out_img, _ = enhance_image(
+                    out_img, stage2_runtime, timings=t2, ensemble=settings.ensemble
+                )
+                for k, v in t2.items():
+                    timings[k] = timings.get(k, 0.0) + v
             if rgb_stabilizer is not None:
                 arr_out = np.array(out_img, dtype=np.uint8, copy=True)
                 rgb_stabilizer.apply(
@@ -785,8 +976,15 @@ def process_video(
             enc_kwargs["scenario"] = hardware_scenario
         if settings.encode_preset != "fast":
             enc_kwargs["encode_preset"] = settings.encode_preset
+        if (target_w, target_h) != (raw_out_w, raw_out_h):
+            enc_kwargs["target_size"] = (target_w, target_h)
+        if pad_box is not None:
+            enc_kwargs["pad_size"] = pad_box
+        if settings.color_standard != "preserve":
+            enc_kwargs["color_standard"] = settings.color_standard
         encode_pixel_format = frame_format
-        if high_bit_out and runtime.backend == "npu" and runtime.out_dtype == "uint16":
+        out_runtime = stage2_runtime if stage2_runtime is not None else runtime
+        if high_bit_out and out_runtime.backend == "npu" and out_runtime.out_dtype == "uint16":
             encode_pixel_format = "rgb48le" if frame_format == "rgb24" else "yuv420p10le"
         encoder = PipeProcess(
             ffmpeg,
@@ -840,13 +1038,32 @@ def process_video(
             report_tile_core = [runtime.spec.core, runtime.spec.height]
             report_tile_halo = runtime.spec.halo
         neural_runs = runtime.run_calls - 3  # Successful calls, excluding explicit warmups.
+        stage1_ensemble = 1 if stage2_runtime is not None else settings.ensemble
         temporal_state = (
             planar.evidence() if runtime.spec.input_channels in {2, 6} and planar else None
         )
         if temporal_state is not None and temporal_state["frames_processed"] != completed:
             raise SRException("Temporal state/frame accounting mismatch.")
-        if neural_runs != completed * tile_count * settings.ensemble:
+        if neural_runs != completed * tile_count * stage1_ensemble:
             raise SRException("Neural tile-call count does not match every decoded frame.")
+        if stage2_runtime is not None:
+            if (
+                stage2_fast_plan is not None
+                and stage2_runtime.backend == "npu"
+                and stage2_runtime.io_dtype == "uint8"
+            ):
+                s2_tiles = stage2_fast_plan.tile_count
+            else:
+                mid_w, mid_h = info.width * scale1, info.height * scale1
+                s2_tiles = (
+                    (mid_w + stage2_runtime.spec.core - 1)
+                    // stage2_runtime.spec.core
+                    * ((mid_h + stage2_runtime.spec.height - 1) // stage2_runtime.spec.height)
+                )
+            s2_runs = stage2_runtime.run_calls - 3
+            if s2_runs != completed * s2_tiles * settings.ensemble:
+                raise SRException("Stage 2 neural tile-call count does not match every frame.")
+            neural_runs += s2_runs
         stabilizer_evidence = (
             planar.stabilizer_evidence()
             if planar is not None and hasattr(planar, "stabilizer_evidence")
@@ -876,7 +1093,7 @@ def process_video(
                 "Encoded output failed validation; no output published. "
                 "Try another codec or explicit software encode. " + str(exc)
             ) from exc
-        expected_size = (info.width * scale, info.height * scale)
+        expected_size = final_size
         fps_ok = actual.fps == info.fps or (
             settings.allow_vfr
             and abs(float(actual.fps) - float(info.fps)) <= max(0.01, float(info.fps) * 1e-4)
@@ -899,10 +1116,11 @@ def process_video(
             )
         if abs(actual.duration - completed / float(info.fps)) > max(0.1, 2 / float(info.fps)):
             raise SRException("Encoded video duration does not match processed frames.")
-        if settings.audio in {"copy", "all"} and info.audio and not actual.audio:
+        eff_audio = resolve_audio_mode(settings.audio, output.suffix.lower(), info.audio_codec)
+        if eff_audio in {"copy", "all", "aac"} and info.audio and not actual.audio:
             raise SRException("Audio stream did not survive encoding.")
         if (
-            settings.audio == "all"
+            eff_audio == "all"
             and info.audio_streams > 1
             and actual.audio_streams != info.audio_streams
         ):
@@ -914,21 +1132,26 @@ def process_video(
         ):
             raise SRException("Subtitle streams did not survive encoding.")
         audio_validation = None
-        if settings.audio in {"copy", "all"} and info.audio:
-            if (
+        if eff_audio in {"copy", "all", "aac"} and info.audio:
+            if eff_audio == "aac":
+                if actual.audio_codec != "aac":
+                    raise SRException("Transcoded AAC audio codec verification failed.")
+            elif (
                 actual.audio_codec != info.audio_codec
                 or actual.audio_channels != info.audio_channels
             ):
                 raise SRException("Copied audio codec or channel count changed.")
             expected_offset = max(0, info.audio_start - info.video_start)
             actual_offset = actual.audio_start - actual.video_start
+            offset_tol = 0.06 if eff_audio == "aac" else 0.03
             # One AAC priming packet/Matroska millisecond rounding is allowed.
-            if abs(actual_offset - expected_offset) > 0.03:
+            if abs(actual_offset - expected_offset) > offset_tol:
                 raise SRException("Copied audio offset changed; no output published.")
             audio_validation = {
+                "mode": eff_audio,
                 "expected_offset_seconds": expected_offset,
                 "actual_offset_seconds": actual_offset,
-                "tolerance_seconds": 0.03,
+                "tolerance_seconds": offset_tol,
                 "scope": (
                     "first audio stream codec/channels/start relative to first video frame; "
                     "leading audio trimmed"
@@ -955,12 +1178,20 @@ def process_video(
             "ffmpeg_version": version,
             "ffmpeg_sha256": ffmpeg_hash,
             "input_sha256": input_hash,
-            "model": runtime.manifest["name"],
+            "model": (
+                f"{runtime.manifest['name']} -> {stage2_runtime.manifest['name']}"
+                if stage2_runtime is not None
+                else runtime.manifest["name"]
+            ),
+            "stage2_model": stage2_runtime.spec.identifier if stage2_runtime is not None else None,
+            "target": settings.target,
+            "pillarbox": settings.pillarbox,
+            "color_standard": settings.color_standard,
             "model_sha256": runtime.manifest["sha256"],
             "model_precision": runtime.spec.precision,
             "runtime_layout": runtime.layout,
             "runtime_io_dtype": runtime.io_dtype,
-            "runtime_out_dtype": runtime.out_dtype,
+            "runtime_out_dtype": out_runtime.out_dtype,
             "tile_core": report_tile_core,
             "tile_halo": report_tile_halo,
             "tile_count_per_frame": tile_count,

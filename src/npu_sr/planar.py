@@ -712,3 +712,50 @@ class FastRGBVideoEnhancer:
 
     def close(self) -> None:
         """No background threads to release."""
+
+
+class ChainedRGBVideoEnhancer:
+    """In-memory two-stage NPU RGB video enhancer (e.g. realesrgan-x2plus -> span-ch52-x2).
+
+    Passes Stage 1's uint8 RGB24 output directly into Stage 2 in RAM with zero
+    intermediate disk encode/decode and zero generation loss. Supports 1x->2x,
+    1x->4x, 2x->2x (4x), and 2x->4x (8x) cascades with full 10/16-bit Stage 2
+    output and per-stage temporal stabilization.
+    """
+
+    def __init__(
+        self,
+        stage1: FastRGBVideoEnhancer,
+        stage2: FastRGBVideoEnhancer,
+    ) -> None:
+        self.stage1 = stage1
+        self.stage2 = stage2
+        self.scale = stage1.scale * stage2.scale
+        self.out_width = stage2.out_width
+        self.out_height = stage2.out_height
+        self.ten_bit_out = stage2.ten_bit_out
+
+    def process(self, raw: bytes | bytearray) -> tuple[bytearray, dict[str, float]]:
+        mid_buf, t1 = self.stage1.process(raw)
+        out_buf, t2 = self.stage2.process(mid_buf)
+        timings = {
+            "preprocessing_ms": t1["preprocessing_ms"] + t2["preprocessing_ms"],
+            "tile_extraction_ms": t1["tile_extraction_ms"] + t2["tile_extraction_ms"],
+            "inference_ms": t1["inference_ms"] + t2["inference_ms"],
+            "stage1_inference_ms": t1["inference_ms"],
+            "stage2_inference_ms": t2["inference_ms"],
+            "stitching_ms": t1["stitching_ms"] + t2["stitching_ms"],
+            "postprocessing_ms": t1["postprocessing_ms"] + t2["postprocessing_ms"],
+        }
+        return out_buf, timings
+
+    def stabilizer_evidence(self) -> dict | None:
+        e1 = self.stage1.stabilizer_evidence()
+        e2 = self.stage2.stabilizer_evidence()
+        if e1 is None and e2 is None:
+            return None
+        return {"stage1": e1, "stage2": e2}
+
+    def close(self) -> None:
+        self.stage1.close()
+        self.stage2.close()

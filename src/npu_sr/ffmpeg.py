@@ -555,9 +555,93 @@ def codec_args(
     return ["-c:v", encoder, "-crf", str(quality), *extra, "-pix_fmt", "yuv420p"]
 
 
-def _color_flags(info: VideoInfo, *, hdr_to_sdr: bool = False) -> tuple[list[str], list[str]]:
+_MP4_INCOMPATIBLE_AUDIO = frozenset(
+    {
+        "pcm_mulaw",
+        "pcm_alaw",
+        "pcm_u8",
+        "pcm_s16le",
+        "pcm_s16be",
+        "pcm_s24le",
+        "pcm_s24be",
+        "pcm_s32le",
+        "pcm_s32be",
+        "pcm_f32le",
+        "pcm_f64le",
+        "vorbis",
+        "flac",
+        "opus",
+    }
+)
+
+TARGET_RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
+    "720p": (1280, 720),
+    "1080p": (1920, 1080),
+    "1440p": (2560, 1440),
+    "4k": (3840, 2160),
+    "2160p": (3840, 2160),
+}
+
+
+def resolve_target_dimensions(
+    target: str | None,
+    base_width: int,
+    base_height: int,
+    *,
+    pillarbox: bool = False,
+) -> tuple[int, int, tuple[int, int] | None]:
+    """Compute aspect-ratio-preserving even target dimensions and optional pad canvas.
+
+    Examples (for 4:3 base 1280x960):
+    - target=None -> (1280, 960, None)
+    - target='1080p', pillarbox=False -> (1440, 1080, None)
+    - target='1080p', pillarbox=True  -> (1440, 1080, (1920, 1080))
+    """
+    if target is None:
+        if pillarbox:
+            raise SRException("--pillarbox requires --target (e.g. --target 1080p).")
+        return base_width, base_height, None
+    key = target.strip().lower()
+    if key in TARGET_RESOLUTION_PRESETS:
+        box_w, box_h = TARGET_RESOLUTION_PRESETS[key]
+    else:
+        match = re.fullmatch(r"([1-9]\d*)x([1-9]\d*)", key)
+        if not match:
+            raise SRException(
+                f"Invalid --target '{target}'. Use 720p, 1080p, 1440p, 4k, or WxH (e.g. 1920x1080)."
+            )
+        box_w, box_h = int(match.group(1)), int(match.group(2))
+        if box_w % 2 or box_h % 2 or box_w * box_h > 33_177_600:
+            raise SRException("--target WxH dimensions must be even and at most 8K (7680x4320).")
+    scale_fit = min(box_w / base_width, box_h / base_height)
+    scaled_w = max(2, int(round((base_width * scale_fit) / 2.0)) * 2)
+    scaled_h = max(2, int(round((base_height * scale_fit) / 2.0)) * 2)
+    scaled_w = min(scaled_w, box_w)
+    scaled_h = min(scaled_h, box_h)
+    pad_box = (box_w, box_h) if pillarbox and (scaled_w != box_w or scaled_h != box_h) else None
+    return scaled_w, scaled_h, pad_box
+
+
+def resolve_audio_mode(audio: str, output_ext: str, source_codec: str | None) -> str:
+    """Resolve user --audio setting to concrete mux mode: copy, all, aac, or none."""
+    if audio not in {"copy", "all", "aac", "auto", "none"}:
+        raise SRException(f"Unsupported audio mode: {audio}")
+    if audio != "auto":
+        return audio
+    if output_ext.lower() == ".mp4" and source_codec:
+        codec_l = source_codec.lower()
+        if codec_l in _MP4_INCOMPATIBLE_AUDIO or codec_l.startswith(("pcm_", "adpcm_")):
+            return "aac"
+    return "copy"
+
+
+def _color_flags(
+    info: VideoInfo, *, hdr_to_sdr: bool = False, color_standard: str = "preserve"
+) -> tuple[list[str], list[str]]:
     """Build FFmpeg color metadata flags and matching setparams filter tokens."""
-    if hdr_to_sdr:
+    if color_standard not in {"preserve", "bt709"}:
+        raise SRException("Color standard must be 'preserve' or 'bt709'.")
+    if hdr_to_sdr or color_standard == "bt709":
         c_range, c_space, c_prim, c_trc = "tv", "bt709", "bt709", "bt709"
     else:
         c_range = info.color_range if info.color_range in {"tv", "pc"} else "tv"
@@ -598,12 +682,23 @@ def encode_args(
     hdr_to_sdr: bool = False,
     scenario: str | None = "camera_record",
     encode_preset: str = "fast",
+    target_size: tuple[int, int] | None = None,
+    pad_size: tuple[int, int] | None = None,
+    color_standard: str = "preserve",
 ) -> list[str]:
-    color_flags, setparams_tokens = _color_flags(info, hdr_to_sdr=hdr_to_sdr)
+    force_bt709 = hdr_to_sdr or color_standard == "bt709"
+    color_flags, setparams_tokens = _color_flags(
+        info, hdr_to_sdr=hdr_to_sdr, color_standard=color_standard
+    )
     is_yuv_pipe = pixel_format in {"nv12", "yuv420p10le"}
-    input_colors = color_flags if is_yuv_pipe else []
-    has_known_color = len(setparams_tokens) > 1 or info.color_range == "pc" or hdr_to_sdr
+    in_color_flags = (
+        _color_flags(info, hdr_to_sdr=hdr_to_sdr, color_standard="preserve")[0]
+        if is_yuv_pipe
+        else []
+    )
+    has_known_color = len(setparams_tokens) > 1 or info.color_range == "pc" or force_bt709
     output_colors = color_flags if (is_yuv_pipe or has_known_color) else []
+    raw_w, raw_h = info.width * scale, info.height * scale
     args = [
         "-loglevel",
         "verbose",
@@ -614,28 +709,33 @@ def encode_args(
         "-pix_fmt",
         pixel_format,
         "-video_size",
-        f"{info.width * scale}x{info.height * scale}",
+        f"{raw_w}x{raw_h}",
         "-framerate",
         str(info.fps),
         # Raw pipes carry no color metadata. Tag input as well as output to
         # prevent an unintended matrix conversion during filter negotiation.
-        *input_colors,
+        *in_color_flags,
         "-i",
         "pipe:0",
     ]
-    copy_audio = audio in {"copy", "all"} and info.audio
+    ext = output.suffix.lower()
+    eff_audio = resolve_audio_mode(audio, ext, info.audio_codec)
+    has_audio = eff_audio in {"copy", "all", "aac"} and info.audio
     copy_subs = subtitles == "copy" and info.subtitle_streams > 0
-    needs_source_input = copy_audio or copy_subs or keep_metadata
+    needs_source_input = has_audio or copy_subs or keep_metadata
     if needs_source_input:
         # The raw stream starts at the first decoded video frame, at zero.
         # FFmpeg otherwise subtracts the source container start from copied
         # audio. Compensate so leading audio is trimmed and delayed audio keeps
         # its original offset relative to that first video frame.
-        if copy_audio:
+        if has_audio:
             args += ["-itsoffset", f"{info.format_start - info.video_start:.9f}"]
         args += ["-i", str(source.resolve()), "-map", "0:v:0"]
-        if copy_audio:
-            args += ["-map", "1:a?" if audio == "all" else "1:a:0", "-c:a", "copy"]
+        if has_audio:
+            if eff_audio == "aac":
+                args += ["-map", "1:a:0", "-c:a", "aac", "-ar", "44100", "-b:a", "192k"]
+            else:
+                args += ["-map", "1:a?" if eff_audio == "all" else "1:a:0", "-c:a", "copy"]
         else:
             args += ["-an"]
         if copy_subs:
@@ -644,19 +744,30 @@ def encode_args(
         args += ["-map", "0:v:0", "-an"]
 
     vf_parts: list[str] = []
+    needs_resize = target_size is not None and target_size != (raw_w, raw_h)
     if pixel_format in {"rgb24", "rgb48le"}:
         # Raw RGB pipe carries no color metadata; explicitly select the exact target
         # YUV color matrix, range, and full-precision Lanczos chroma conversion before
         # tagging with setparams so libswscale never defaults to BT.601/bilinear.
-        target_space = "bt709" if hdr_to_sdr else info.color_space
-        target_range = "full" if (not hdr_to_sdr and info.color_range == "pc") else "tv"
-        sws_opts = ["in_range=full"]
+        target_space = "bt709" if force_bt709 else info.color_space
+        target_range = "full" if (not force_bt709 and info.color_range == "pc") else "tv"
+        sws_opts: list[str] = []
+        if needs_resize and target_size is not None:
+            sws_opts.append(f"{target_size[0]}:{target_size[1]}")
+        sws_opts.append("in_range=full")
         if matrix := _swscale_matrix(target_space):
             sws_opts.append(f"out_color_matrix={matrix}")
         sws_opts.extend([f"out_range={target_range}", f"flags={_RGB_SWS_FLAGS}"])
         target_fmt = "yuv420p10le" if bit_depth == 10 else ("nv12" if hardware else "yuv420p")
         vf_parts.append("scale=" + ":".join(sws_opts))
         vf_parts.append(f"format={target_fmt}")
+    elif needs_resize and target_size is not None:
+        vf_parts.append(f"scale={target_size[0]}:{target_size[1]}:flags={_RGB_SWS_FLAGS}")
+    if pad_size is not None:
+        cur_w, cur_h = target_size if target_size is not None else (raw_w, raw_h)
+        pad_x = ((pad_size[0] - cur_w) // 2) & ~1
+        pad_y = ((pad_size[1] - cur_h) // 2) & ~1
+        vf_parts.append(f"pad={pad_size[0]}:{pad_size[1]}:{pad_x}:{pad_y}:black")
     if has_known_color:
         vf_parts.append("setparams=" + ":".join(setparams_tokens))
     if preserve_sar and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:
@@ -664,13 +775,14 @@ def encode_args(
     if vf_parts:
         args += ["-vf", ",".join(vf_parts)]
 
-    ext = output.suffix.lower()
     metadata_flags = (
         ["-map_metadata", "1", "-map_chapters", "1"]
         if keep_metadata
         else ["-map_metadata", "-1", "-map_chapters", "-1"]
     )
-    mov_flags = ["-movflags", "+write_colr"] if (ext == ".mp4" and has_known_color) else []
+    mov_flags: list[str] = []
+    if ext == ".mp4":
+        mov_flags = ["-movflags", "+faststart+write_colr" if has_known_color else "+faststart"]
     return (
         args
         + codec_args(
@@ -724,10 +836,20 @@ def encode_evidence(log: str) -> dict:
 
 
 def hardware_encode_probe(
-    ffmpeg: Path, info: VideoInfo, scale: int, codec: str, bitrate: str, container: str = ".mp4"
+    ffmpeg: Path,
+    info: VideoInfo,
+    scale: int,
+    codec: str,
+    bitrate: str,
+    container: str = ".mp4",
+    *,
+    out_size: tuple[int, int] | None = None,
 ) -> dict:
     if container not in {".mp4", ".mkv"}:
         raise SRException("Hardware encoder proof requires MP4 or MKV.")
+    probe_w, probe_h = (
+        out_size if out_size is not None else (info.width * scale, info.height * scale)
+    )
     scenarios: tuple[str | None, ...] = (
         ("camera_record", None) if codec in {"hevc", "h264"} else ("camera_record",)
     )
@@ -746,7 +868,7 @@ def hardware_encode_probe(
                         "-f",
                         "lavfi",
                         "-i",
-                        f"color=size={info.width * scale}x{info.height * scale}:rate={info.fps}",
+                        f"color=size={probe_w}x{probe_h}:rate={info.fps}",
                         "-frames:v",
                         "3",
                         *codec_args(codec, True, bitrate, 20, scenario=scenario),
@@ -770,7 +892,7 @@ def hardware_encode_probe(
                     "Try H.264/HEVC or software encode. " + str(exc)
                 ) from exc
             if (
-                (actual.width, actual.height) != (info.width * scale, info.height * scale)
+                (actual.width, actual.height) != (probe_w, probe_h)
                 or actual.fps != info.fps
                 or actual.frames != 3
             ):

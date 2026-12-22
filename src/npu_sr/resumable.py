@@ -13,7 +13,7 @@ from pathlib import Path
 from time import perf_counter
 
 from .errors import SRException
-from .ffmpeg import probe, run_tool, tool_path
+from .ffmpeg import probe, resolve_audio_mode, resolve_target_dimensions, run_tool, tool_path
 from .model import manifest_spec, resolve_model, sha256, validate_model
 from .video import VideoSettings, process_video
 from .video_validation import inspect_timeline
@@ -87,6 +87,13 @@ def process_video_resumable(
     model_file = resolve_model(settings.model)
     spec = manifest_spec(validate_model(model_file))
     scale = spec.scale
+    if settings.stage2_model is not None:
+        s2_spec = manifest_spec(validate_model(resolve_model(settings.stage2_model)))
+        scale *= s2_spec.scale
+    target_w, target_h, pad_box = resolve_target_dimensions(
+        settings.target, info.width * scale, info.height * scale, pillarbox=settings.pillarbox
+    )
+    final_size = pad_box if pad_box is not None else (target_w, target_h)
 
     source_hash = sha256(source)
     sig = _settings_signature(settings, segment_seconds)
@@ -109,8 +116,8 @@ def process_video_resumable(
     else:
         src_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
-        # Split video stream losslessly at IDR keyframes; zero re-encode, zero lost frames.
-        split_ext = ".mkv" if source.suffix.lower() == ".mkv" else ".mp4"
+        # Split video stream losslessly at IDR keyframes; Matroska accepts MJPEG/AVI/WebM cleanly.
+        split_ext = ".mp4" if source.suffix.lower() in {".mp4", ".m4v", ".mov"} else ".mkv"
         pattern = src_dir / f"seg_%05d{split_ext}"
         run_tool(
             [
@@ -220,15 +227,19 @@ def process_video_resumable(
             "-i",
             str(concat_list.resolve()),
         ]
-        copy_audio = settings.audio in {"copy", "all"} and info.audio
+        eff_audio = resolve_audio_mode(settings.audio, ext, info.audio_codec)
+        has_audio = eff_audio in {"copy", "all", "aac"} and info.audio
         copy_subs = settings.subtitles == "copy" and info.subtitle_streams > 0
-        needs_src = copy_audio or copy_subs or settings.keep_metadata
+        needs_src = has_audio or copy_subs or settings.keep_metadata
         if needs_src:
-            if copy_audio:
+            if has_audio:
                 mux_cmd += ["-itsoffset", f"{info.format_start - info.video_start:.9f}"]
             mux_cmd += ["-i", str(source.resolve()), "-map", "0:v:0", "-c:v", "copy"]
-            if copy_audio:
-                mux_cmd += ["-map", "1:a?" if settings.audio == "all" else "1:a:0", "-c:a", "copy"]
+            if has_audio:
+                if eff_audio == "aac":
+                    mux_cmd += ["-map", "1:a:0", "-c:a", "aac", "-ar", "44100", "-b:a", "192k"]
+                else:
+                    mux_cmd += ["-map", "1:a?" if eff_audio == "all" else "1:a:0", "-c:a", "copy"]
             else:
                 mux_cmd += ["-an"]
             if copy_subs:
@@ -249,7 +260,7 @@ def process_video_resumable(
         actual = probe(temporary, ffmpeg, preserve_sar=settings.preserve_sar)
         out_validation = inspect_timeline(temporary, ffmpeg, actual, settings.verify_full)
         val_seconds = perf_counter() - val_start
-        expected_size = (info.width * scale, info.height * scale)
+        expected_size = final_size
         fps_ok = actual.fps == info.fps or (
             settings.allow_vfr
             and abs(float(actual.fps) - float(info.fps)) <= max(0.01, float(info.fps) * 1e-4)
@@ -265,7 +276,7 @@ def process_video_resumable(
                 f"fps={actual.fps} vs {info.fps}, "
                 f"size={actual.width}x{actual.height} vs {expected_size[0]}x{expected_size[1]})."
             )
-        if settings.audio in {"copy", "all"} and info.audio and not actual.audio:
+        if has_audio and not actual.audio:
             raise SRException("Audio stream did not survive resumable assembly.")
         os.replace(temporary, output)
     finally:

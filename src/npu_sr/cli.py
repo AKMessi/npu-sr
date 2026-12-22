@@ -32,6 +32,7 @@ VIDEO_PRESETS = (
     "anime-2x",
     "anime-pro",
     "restore-pro",
+    "restore-cinema",
 )
 
 
@@ -144,12 +145,33 @@ def parser() -> argparse.ArgumentParser:
     video.add_argument("input", type=Path)
     video.add_argument("-o", "--output", type=Path, required=True)
     video.add_argument("--model")
+    video.add_argument(
+        "--stage2-model",
+        default=None,
+        help="Optional second-stage RGB model chained in RAM (e.g. realesrgan-x2plus -> span-ch52)",
+    )
+    video.add_argument(
+        "--target",
+        default=None,
+        help="Exact aspect-preserving target resolution (720p, 1080p, 1440p, 4k, or WxH)",
+    )
+    video.add_argument(
+        "--pillarbox",
+        action="store_true",
+        help="Pad non-matching aspect ratios with clean black bars to fill --target canvas",
+    )
+    video.add_argument(
+        "--color-standard",
+        choices=["preserve", "bt709"],
+        default=None,
+        help="Output color standard (preserve=keep source, bt709=convert SD/full-range to BT.709)",
+    )
     video.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"])
     video.add_argument("--decode", choices=["auto", "hardware", "software"])
     video.add_argument("--encode", choices=["auto", "hardware", "software"])
     video.add_argument("--codec", choices=["h264", "hevc", "av1"])
     video.add_argument("--bit-depth", type=int, choices=[8, 10], default=8)
-    video.add_argument("--audio", choices=["copy", "all", "none"], default="copy")
+    video.add_argument("--audio", choices=["copy", "all", "aac", "auto", "none"], default="copy")
     video.add_argument("--subtitles", choices=["none", "copy"], default="none")
     video.add_argument(
         "--keep-metadata",
@@ -250,13 +272,17 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--image-ext", choices=[".png", ".jpg", ".jpeg", ".webp"])
     batch.add_argument("--video-ext", choices=[".mp4", ".mkv"])
     batch.add_argument("--model", default=None)
+    batch.add_argument("--stage2-model", default=None)
+    batch.add_argument("--target", default=None)
+    batch.add_argument("--pillarbox", action="store_true")
+    batch.add_argument("--color-standard", choices=["preserve", "bt709"], default=None)
     batch.add_argument("--preset", choices=list(VIDEO_PRESETS))
     batch.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"], default="auto")
     batch.add_argument("--codec", choices=["h264", "hevc", "av1"])
     batch.add_argument("--bitrate", default=None)
     batch.add_argument("--encode-preset", choices=["fast", "medium", "slow"], default=None)
     batch.add_argument("--bit-depth", type=int, choices=[8, 10], default=8)
-    batch.add_argument("--audio", choices=["copy", "all", "none"], default="copy")
+    batch.add_argument("--audio", choices=["copy", "all", "aac", "auto", "none"], default="copy")
     batch.add_argument("--subtitles", choices=["none", "copy"], default="none")
     batch.add_argument("--keep-metadata", action="store_true")
     batch.add_argument("--denoise-strength", type=float)
@@ -658,8 +684,16 @@ def _video(args: argparse.Namespace) -> int:
 
         root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache"))
         settings = replace(settings, cache_dir=root / "npu-sr" / "contexts")
+    extras = []
+    if settings.stage2_model:
+        extras.append(f"stage2={settings.stage2_model}")
+    if settings.target:
+        extras.append(f"target={settings.target}{'+pillarbox' if settings.pillarbox else ''}")
+    if settings.color_standard != "preserve":
+        extras.append(f"color={settings.color_standard}")
+    extra_str = ("; " + "; ".join(extras)) if extras else ""
     print(
-        f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}; "
+        f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}{extra_str}; "
         f"frames={settings.frame_format}; neural strength={settings.neural_strength}; "
         f"ensemble={settings.ensemble}x; temporal_stabilize={settings.temporal_stabilize}; "
         f"pipeline={settings.pipeline_depth}; "
@@ -760,6 +794,10 @@ def _batch(args: argparse.Namespace) -> int:
         )
     v_overrides: dict = {
         "model": args.model,
+        "stage2_model": args.stage2_model,
+        "target": args.target,
+        "pillarbox": args.pillarbox,
+        "color_standard": args.color_standard,
         "device": args.device,
         "codec": args.codec,
         "bitrate": args.bitrate,
