@@ -157,7 +157,7 @@ class NV12Enhancer:
         target_uv = self.output[count * 4 :].reshape(info.height, info.width, 2)
         for channel in range(2):
             plane = Image.fromarray(uv[:, :, channel]).resize(
-                (info.width, info.height), Image.Resampling.BICUBIC
+                (info.width, info.height), Image.Resampling.LANCZOS
             )
             target_uv[:, :, channel] = np.asarray(plane)
         timings["chroma_scaling_ms"] = (perf_counter() - phase) * 1000
@@ -172,9 +172,9 @@ class NV12Enhancer:
 
 
 def _resize_chroma_plane(plane: np.ndarray, width: int, height: int) -> np.ndarray:
-    """Resize one 8-bit chroma plane on a CPU worker thread without cache-line false sharing."""
+    """Resize one 8-bit chroma plane on a CPU worker thread using 3-lobe Lanczos."""
     resized = Image.fromarray(np.ascontiguousarray(plane)).resize(
-        (width, height), Image.Resampling.BICUBIC
+        (width, height), Image.Resampling.LANCZOS
     )
     return np.asarray(resized, dtype=np.uint8)
 

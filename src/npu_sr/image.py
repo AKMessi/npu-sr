@@ -313,7 +313,7 @@ def stitch_tile_feathered(
     border: int,
     feather: int,
 ) -> None:
-    """Copy a tile's valid core and linearly feather its left/top seams across valid halo pixels."""
+    """Copy a tile's valid core and apply C1 raised-cosine feathering across left/top seams."""
     out_hwc[y0 : y0 + kept_h, x0 : x0 + kept_w] = tile_hwc[
         border : border + kept_h, border : border + kept_w
     ]
@@ -321,7 +321,8 @@ def stitch_tile_feathered(
         return
     if x0 > 0:
         fw = min(feather, x0, border)
-        wx = (np.arange(1, fw + 1, dtype=np.float32) / (fw + 1)).reshape(1, fw, 1)
+        t_x = np.arange(1, fw + 1, dtype=np.float32) / (fw + 1)
+        wx = (0.5 - 0.5 * np.cos(np.pi * t_x)).reshape(1, fw, 1)
         left_prev = out_hwc[y0 : y0 + kept_h, x0 - fw : x0].astype(np.float32)
         left_curr = tile_hwc[border : border + kept_h, border - fw : border].astype(np.float32)
         out_hwc[y0 : y0 + kept_h, x0 - fw : x0] = np.rint(
@@ -329,7 +330,8 @@ def stitch_tile_feathered(
         ).astype(np.uint8)
     if y0 > 0:
         fh = min(feather, y0, border)
-        wy = (np.arange(1, fh + 1, dtype=np.float32) / (fh + 1)).reshape(fh, 1, 1)
+        t_y = np.arange(1, fh + 1, dtype=np.float32) / (fh + 1)
+        wy = (0.5 - 0.5 * np.cos(np.pi * t_y)).reshape(fh, 1, 1)
         top_prev = out_hwc[y0 - fh : y0, x0 : x0 + kept_w].astype(np.float32)
         top_curr = tile_hwc[border - fh : border, border : border + kept_w].astype(np.float32)
         out_hwc[y0 - fh : y0, x0 : x0 + kept_w] = np.rint(
@@ -500,8 +502,8 @@ def enhance_image(
         local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
         if spec.scale != 1:
             with ThreadPoolExecutor(max_workers=2) as pool:
-                fut_cb = pool.submit(cb_img.resize, out_size, Image.Resampling.BICUBIC)
-                fut_cr = pool.submit(cr_img.resize, out_size, Image.Resampling.BICUBIC)
+                fut_cb = pool.submit(cb_img.resize, out_size, Image.Resampling.LANCZOS)
+                fut_cr = pool.submit(cr_img.resize, out_size, Image.Resampling.LANCZOS)
                 out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings)[:, :, 0]
                 t0 = perf_counter()
                 cb_hr = fut_cb.result()

@@ -361,6 +361,24 @@ def validate_cfr(source: Path, ffmpeg: Path, info: VideoInfo, timeout: float = 3
             child.stdout.close()
 
 
+_RGB_SWS_FLAGS = "lanczos+accurate_rnd+full_chroma_int+full_chroma_inp"
+
+_SWS_MATRIX_MAP = {
+    "bt709": "bt709",
+    "smpte170m": "bt601",
+    "bt470bg": "bt601",
+    "bt2020nc": "bt2020",
+    "bt2020ncl": "bt2020",
+    "fcc": "fcc",
+    "smpte240m": "smpte240m",
+}
+
+
+def _swscale_matrix(color_space: str) -> str | None:
+    """Map an ffprobe colorspace string to its explicit libswscale matrix option."""
+    return _SWS_MATRIX_MAP.get(color_space)
+
+
 def decode_args(
     source: Path,
     hardware: bool,
@@ -370,6 +388,8 @@ def decode_args(
     rotation: int = 0,
     vfr_fps: Fraction | None = None,
     hdr_to_sdr: bool = False,
+    color_space: str = "unknown",
+    color_range: str = "unknown",
 ) -> list[str]:
     if pixel_format not in {"rgb24", "nv12"}:
         raise SRException("Frame format must be rgb24 or nv12.")
@@ -393,6 +413,16 @@ def decode_args(
             "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
             f"tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format={pixel_format}"
         )
+    elif pixel_format == "rgb24" and (
+        color_space not in {"unknown", "reserved", ""} or color_range in {"tv", "pc"}
+    ):
+        sws_opts: list[str] = []
+        if matrix := _swscale_matrix(color_space):
+            sws_opts.append(f"in_color_matrix={matrix}")
+        in_range = "full" if color_range == "pc" else "tv"
+        sws_opts.extend([f"in_range={in_range}", "out_range=full", f"flags={_RGB_SWS_FLAGS}"])
+        filters.append("scale=" + ":".join(sws_opts))
+        filters.append("format=rgb24")
     elif hardware and pixel_format == "rgb24":
         filters.append("format=rgb24")
     if filters:
@@ -547,6 +577,19 @@ def encode_args(
         args += ["-map", "0:v:0", "-an"]
 
     vf_parts: list[str] = []
+    if pixel_format == "rgb24":
+        # Raw RGB24 pipe carries no color metadata; explicitly select the exact target
+        # YUV color matrix, range, and full-precision Lanczos chroma conversion before
+        # tagging with setparams so libswscale never defaults to BT.601/bilinear.
+        target_space = "bt709" if hdr_to_sdr else info.color_space
+        target_range = "full" if (not hdr_to_sdr and info.color_range == "pc") else "tv"
+        sws_opts = ["in_range=full"]
+        if matrix := _swscale_matrix(target_space):
+            sws_opts.append(f"out_color_matrix={matrix}")
+        sws_opts.extend([f"out_range={target_range}", f"flags={_RGB_SWS_FLAGS}"])
+        target_fmt = "yuv420p10le" if bit_depth == 10 else ("nv12" if hardware else "yuv420p")
+        vf_parts.append("scale=" + ":".join(sws_opts))
+        vf_parts.append(f"format={target_fmt}")
     if has_known_color:
         vf_parts.append("setparams=" + ":".join(setparams_tokens))
     if preserve_sar and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:

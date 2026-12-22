@@ -274,6 +274,28 @@ def test_strict_hardware_command(codec, tmp_path):
     assert "1:a:0" in args and "copy" in args
     assert "128x96" in args and "30000/1001" in args
     assert "hwdownload,format=nv12,format=rgb24" in decode_args(Path("source.mp4"), True)
+    bt709_dec = decode_args(
+        Path("source.mp4"), True, pixel_format="rgb24", color_space="bt709", color_range="tv"
+    )
+    assert any(
+        "in_color_matrix=bt709" in tok and "lanczos+accurate_rnd" in tok for tok in bt709_dec
+    )
+    bt709_info = VideoInfo(64, 48, Fraction(30), 1.0, 30, False, "h264", "tv", "bt709")
+    bt709_enc = encode_args(
+        Path("source.mp4"),
+        tmp_path / "bt709_rgb.mp4",
+        bt709_info,
+        2,
+        codec,
+        True,
+        "none",
+        "8M",
+        20,
+        "rgb24",
+    )
+    vf_str = bt709_enc[bt709_enc.index("-vf") + 1]
+    assert "out_color_matrix=bt709" in vf_str and "lanczos+accurate_rnd" in vf_str
+    assert vf_str.index("scale=") < vf_str.index("setparams=")
 
 
 def test_bad_codec_options_are_not_shell_arguments():

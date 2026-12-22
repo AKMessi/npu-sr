@@ -87,6 +87,17 @@ def test_bt709_and_full_range_color_preservation_and_zero_luma_shift(tmp_path: P
 
         assert abs(_mean_y(out, 128, 96) - _mean_y(src, 64, 48)) < 3.0
 
+        # RGB24 path must also preserve BT.709 color tags with zero matrix/range shift.
+        rgb_out = tmp_path / f"color_{crange}_rgb_out.mp4"
+        rgb_rep = process_video(src, rgb_out, _base_cpu(ff, frame_format="rgb24"))
+        rgb_actual = probe(rgb_out, ff)
+        assert rgb_actual.color_range == crange
+        assert rgb_actual.color_space == cspace
+        assert rgb_actual.color_primaries == "bt709"
+        assert rgb_actual.color_transfer == "bt709"
+        assert rgb_rep["frames_processed"] == 6
+        assert abs(_mean_y(rgb_out, 128, 96) - _mean_y(src, 64, 48)) < 2.0
+
 
 def test_ten_bit_hevc_output_and_strict_hardware_rejection(tmp_path: Path):
     ff = _require_ffmpeg_and_model()

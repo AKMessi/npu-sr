@@ -566,6 +566,9 @@ def process_video(
             dec_kwargs["vfr_fps"] = info.fps
         if apply_hdr_tonemap:
             dec_kwargs["hdr_to_sdr"] = True
+        elif frame_format == "rgb24":
+            dec_kwargs["color_space"] = info.color_space
+            dec_kwargs["color_range"] = info.color_range
         decoder = PipeProcess(ffmpeg, decode_args(source, hardware_decode, **dec_kwargs))
         enc_kwargs: dict = {}
         if settings.bit_depth != 8:
