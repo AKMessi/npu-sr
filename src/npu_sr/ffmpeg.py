@@ -164,7 +164,7 @@ def _choose_cfr_fps(avg: Fraction, nominal: Fraction) -> Fraction:
         and 0.95 <= float(nominal) / float(avg) <= 1.05
     ):
         return nominal
-    if 0 < avg <= 240 and avg.denominator <= 1001:
+    if avg in _STANDARD_FPS:
         return avg
     avg_f = float(avg)
     nearest = min(_STANDARD_FPS, key=lambda rate: abs(float(rate) - avg_f))
