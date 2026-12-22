@@ -1,7 +1,7 @@
-"""Generate attributed side-by-side v3.0 Hexagon NPU visual comparison figures for README.
+"""Generate attributed large-format v3.0 Hexagon NPU visual comparison sheets for README.
 
 All neural panels are executed live on Qualcomm Hexagon NPU with strict
-{"QNNExecutionProvider": 1} proof (zero CPU fallback, zero artificial sharpening).
+{"QNNExecutionProvider": 1} proof (zero CPU fallback, zero post-sharpening).
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from npu_sr.acquire_models import acquire_blended_rrdb
 from npu_sr.evaluate import quality_metrics
 from npu_sr.ffmpeg import tool_path
 from npu_sr.image import create_image_runtime, enhance_image
-from npu_sr.model import model_path
+from npu_sr.model import model_directory, model_path
 
 # GitHub-dark studio palette
 BG_OUTER = (13, 17, 23)
@@ -29,7 +30,6 @@ ACCENT_BASE = (110, 118, 129)
 ACCENT_BLUE = (88, 166, 255)
 ACCENT_GREEN = (63, 185, 80)
 ACCENT_PURPLE = (210, 168, 255)
-ACCENT_AMBER = (210, 153, 34)
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -64,32 +64,7 @@ def _extract_rgb_frame(video_path: Path, frame_idx: int, ffmpeg: Path) -> Image.
                 str(video_path),
                 "-vf",
                 f"select=eq(n\\,{frame_idx}),scale=in_color_matrix=bt709:"
-                "in_range=tv:out_range=full:flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp",
-                "-vframes",
-                "1",
-                str(out_png),
-            ],
-            check=True,
-        )
-        return Image.open(out_png).convert("RGB")
-
-
-def _downscale_bicubic(
-    ref_video: Path, frame_idx: int, w: int, h: int, ffmpeg: Path
-) -> Image.Image:
-    with tempfile.TemporaryDirectory(prefix="npu-sr-lr-") as td:
-        out_png = Path(td) / "lr.png"
-        subprocess.run(
-            [
-                str(ffmpeg),
-                "-v",
-                "error",
-                "-y",
-                "-i",
-                str(ref_video),
-                "-vf",
-                f"select=eq(n\\,{frame_idx}),scale={w}:{h}:flags=bicubic:param0=0:param1=0.5,"
-                "scale=in_color_matrix=bt709:in_range=tv:out_range=full:"
+                "in_range=tv:out_range=full:"
                 "flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp",
                 "-vframes",
                 "1",
@@ -100,12 +75,90 @@ def _downscale_bicubic(
         return Image.open(out_png).convert("RGB")
 
 
-def _run_npu_image(
-    lr_img: Image.Image, model_id: str, cache_dir: Path, *, ensemble: int = 1
+def _downscale_lr(
+    ref_video: Path, frame_idx: int, w: int, h: int, ffmpeg: Path, *, crf: int | None = None
 ) -> Image.Image:
-    mp = model_path(identifier=model_id)
+    """Create a 270p LR frame (clean bicubic or real H.264 CRF-compressed)."""
+    with tempfile.TemporaryDirectory(prefix="npu-sr-lr-") as td:
+        td_path = Path(td)
+        if crf is None:
+            out_png = td_path / "lr.png"
+            subprocess.run(
+                [
+                    str(ffmpeg),
+                    "-v",
+                    "error",
+                    "-y",
+                    "-i",
+                    str(ref_video),
+                    "-vf",
+                    f"select=eq(n\\,{frame_idx}),scale={w}:{h}:flags=bicubic:param0=0:param1=0.5,"
+                    "scale=in_color_matrix=bt709:in_range=tv:out_range=full:"
+                    "flags=lanczos+accurate_rnd+full_chroma_int+full_chroma_inp",
+                    "-vframes",
+                    "1",
+                    str(out_png),
+                ],
+                check=True,
+            )
+            return Image.open(out_png).convert("RGB")
+        # Encode a short 5-frame H.264 clip around frame_idx so real inter-frame CRF artifacts form.
+        lr_mp4 = td_path / "lr.mp4"
+        start = max(0, frame_idx - 2)
+        subprocess.run(
+            [
+                str(ffmpeg),
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(ref_video),
+                "-vf",
+                f"select=between(n\\,{start}\\,{frame_idx + 2}),setpts=N/FRAME_RATE/TB,"
+                f"scale={w}:{h}:flags=bicubic:param0=0:param1=0.5",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                str(crf),
+                "-pix_fmt",
+                "yuv420p",
+                "-color_range",
+                "tv",
+                "-colorspace",
+                "bt709",
+                "-color_primaries",
+                "bt709",
+                "-color_trc",
+                "bt709",
+                "-an",
+                str(lr_mp4),
+            ],
+            check=True,
+        )
+        return _extract_rgb_frame(lr_mp4, frame_idx - start, ffmpeg)
+
+
+def _run_npu_image(
+    lr_img: Image.Image,
+    model_id: str,
+    cache_dir: Path,
+    *,
+    ensemble: int = 1,
+    denoise_strength: float | None = None,
+) -> Image.Image:
+    if denoise_strength is not None and model_id == "realesrgan-x4plus":
+        mp = acquire_blended_rrdb(model_directory(), denoise_strength)
+    else:
+        mp = model_path(identifier=model_id)
     rt, plan = create_image_runtime(
-        mp, "npu", lr_img.size, cache_dir=cache_dir, performance_mode="burst", ensemble=ensemble
+        mp,
+        "npu",
+        lr_img.size,
+        cache_dir=cache_dir,
+        performance_mode="sustained_high_performance",
+        ensemble=ensemble,
     )
     assert rt.backend == "npu", f"{model_id} did not run on NPU"
     assert rt.evidence["executed_kernel_counts"] == {"QNNExecutionProvider": 1}, (
@@ -122,17 +175,17 @@ def _render_grid(
     footer: str,
     out_path: Path,
     *,
-    panel_w: int = 340,
-    panel_h: int = 230,
+    panel_w: int = 468,
+    panel_h: int = 312,
 ) -> None:
-    """Compose a crisp dark-studio multi-scene side-by-side comparison PNG."""
+    """Compose a large-format dark-studio 3-column comparison PNG."""
     n_cols = len(rows[0]["panels"])
     pad_x = 20
-    gap_x = 12
-    title_h = 68
+    gap_x = 14
+    title_h = 70
     row_banner_h = 30
-    col_head_h = 46
-    row_gap = 18
+    col_head_h = 48
+    row_gap = 20
     footer_h = 34
 
     total_w = pad_x * 2 + n_cols * panel_w + (n_cols - 1) * gap_x
@@ -142,22 +195,20 @@ def _render_grid(
     canvas = Image.new("RGB", (total_w, total_h), BG_OUTER)
     draw = ImageDraw.Draw(canvas)
 
-    f_title = _font(22, bold=True)
+    f_title = _font(23, bold=True)
     f_sub = _font(13, bold=False)
-    f_row = _font(14, bold=True)
-    f_col = _font(14, bold=True)
+    f_row = _font(15, bold=True)
+    f_col = _font(15, bold=True)
     f_metric = _font(12, bold=False)
     f_foot = _font(11, bold=False)
 
-    # Top studio header
     draw.text((pad_x, 12), title, font=f_title, fill=TEXT_PRIMARY)
-    draw.text((pad_x, 42), subtitle, font=f_sub, fill=TEXT_MUTED)
+    draw.text((pad_x, 43), subtitle, font=f_sub, fill=TEXT_MUTED)
     draw.line([(pad_x, title_h - 4), (total_w - pad_x, title_h - 4)], fill=BORDER, width=1)
 
-    y_cursor = title_h + 4
+    y_cursor = title_h + 6
     for row in rows:
-        # Row section label
-        draw.text((pad_x, y_cursor + 5), row["label"], font=f_row, fill=TEXT_PRIMARY)
+        draw.text((pad_x, y_cursor + 4), row["label"], font=f_row, fill=TEXT_PRIMARY)
         if row.get("tag"):
             tag_text = row["tag"]
             bbox = draw.textbbox((0, 0), tag_text, font=f_metric)
@@ -172,20 +223,16 @@ def _render_grid(
 
         for col_idx, panel in enumerate(row["panels"]):
             x0 = pad_x + col_idx * (panel_w + gap_x)
-            # Card frame
             draw.rectangle(
                 [x0 - 1, y_cards - 1, x0 + panel_w, y_cards + col_head_h + panel_h],
                 fill=BG_CARD,
                 outline=BORDER,
                 width=1,
             )
-            # Top 3px accent bar
             accent = panel.get("accent", ACCENT_BASE)
             draw.rectangle([x0, y_cards, x0 + panel_w - 1, y_cards + 3], fill=accent)
-            # Panel title + metric line
-            draw.text((x0 + 10, y_cards + 7), panel["title"], font=f_col, fill=TEXT_PRIMARY)
-            draw.text((x0 + 10, y_cards + 26), panel["meta"], font=f_metric, fill=accent)
-            # Image crop
+            draw.text((x0 + 11, y_cards + 7), panel["title"], font=f_col, fill=TEXT_PRIMARY)
+            draw.text((x0 + 11, y_cards + 28), panel["meta"], font=f_metric, fill=accent)
             img = panel["image"]
             if img.size != (panel_w, panel_h):
                 img = img.resize((panel_w, panel_h), Image.Resampling.NEAREST)
@@ -193,7 +240,6 @@ def _render_grid(
 
         y_cursor += row_block_h + row_gap
 
-    # Footer attribution
     draw.text((pad_x, total_h - footer_h + 10), footer, font=f_foot, fill=TEXT_MUTED)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, optimize=True)
@@ -201,45 +247,49 @@ def _render_grid(
 
 
 def _crop_and_metrics(
-    img: Image.Image, ref: Image.Image, box: tuple[int, int, int, int], zoom: int = 2
+    img: Image.Image,
+    ref: Image.Image,
+    box: tuple[int, int, int, int],
+    target_size: tuple[int, int] = (468, 312),
 ) -> tuple[Image.Image, float | None, float]:
     x, y, w, h = box
     crop_img = img.crop((x, y, x + w, y + h))
     crop_ref = ref.crop((x, y, x + w, y + h))
     m = quality_metrics(crop_img, crop_ref)
-    if zoom > 1:
-        crop_img = crop_img.resize((w * zoom, h * zoom), Image.Resampling.NEAREST)
+    if crop_img.size != target_size:
+        crop_img = crop_img.resize(target_size, Image.Resampling.NEAREST)
     return crop_img, m["psnr_y_db"], m["ssim_y"]
 
 
 def generate(corpus_dir: Path, examples_dir: Path) -> None:
     ffmpeg = tool_path()
     cache_dir = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
+    panel_size = (468, 312)
 
     # =========================================================================
-    # FIGURE 1: 4x SOTA Showcase (270p -> 1080p, 16x pixel expansion, 2x zoom)
+    # FIGURE 1: 4x Clean SOTA Ceiling (270p -> 1080p, large 468x312 panels)
     # =========================================================================
     scenes_4x = [
         {
-            "id": "skin-closeup",
-            "frame": 15,
-            "crop": (1220, 265, 175, 118),  # Sharp blue eye, eyelashes, brow (zoom 2x -> 350x236)
-            "label": "1 · Live-Action Eye & Lash Detail (Tears of Steel)",
-            "tag": "270p → 1080p (4×) · 200% pixel-exact crop",
+            "id": "dark-city",
+            "frame": 20,
+            "crop": (660, 310, 312, 208),  # Intricate sci-fi airship hull, trusses & spotlights
+            "label": "1 · Sci-Fi Airship, Trusses & Rigging (Tears of Steel)",
+            "tag": "270p → 1080p (4×) · 150% crop",
         },
         {
-            "id": "animated-leaves",
+            "id": "skin-closeup",
             "frame": 15,
-            "crop": (595, 325, 175, 118),  # Big Buck Bunny full face, eyes, nose, fur
-            "label": "2 · 3D Animation & Fur (Big Buck Bunny)",
-            "tag": "270p → 1080p (4×) · 200% pixel-exact crop",
+            "crop": (1070, 230, 312, 208),  # Crisp live-action eyes, eyelashes & brow
+            "label": "2 · Live-Action Eyes, Lashes & Skin (Tears of Steel)",
+            "tag": "270p → 1080p (4×) · 150% crop",
         },
         {
             "id": "ui-horizontal",
             "frame": 15,
-            "crop": (60, 495, 175, 118),  # Sharp crisp UI text
-            "label": "3 · Typography & UI Geometry (MIT Synthetic Card)",
-            "tag": "270p → 1080p (4×) · 200% pixel-exact crop",
+            "crop": (54, 492, 180, 120),  # Clean "npu-sr 01" with balanced left/right padding
+            "label": "3 · Typography & UI Sharpness (MIT Synthetic Card)",
+            "tag": "270p → 1080p (4×) · 260% crop",
         },
     ]
 
@@ -247,15 +297,13 @@ def generate(corpus_dir: Path, examples_dir: Path) -> None:
     for sc in scenes_4x:
         ref_path = corpus_dir / f"{sc['id']}-reference.mkv"
         ref_img = _extract_rgb_frame(ref_path, sc["frame"], ffmpeg)
-        lr_img = _downscale_bicubic(ref_path, sc["frame"], 480, 270, ffmpeg)
+        lr_img = _downscale_lr(ref_path, sc["frame"], 480, 270, ffmpeg, crf=None)
         bic_img = lr_img.resize((1920, 1080), Image.Resampling.BICUBIC)
-        span_img = _run_npu_image(lr_img, "span-ch52-x4", cache_dir, ensemble=1)
         plk_img = _run_npu_image(lr_img, "realplksr-ln-x4", cache_dir, ensemble=4)
 
-        c_bic, p_bic, s_bic = _crop_and_metrics(bic_img, ref_img, sc["crop"], zoom=2)
-        c_span, p_span, s_span = _crop_and_metrics(span_img, ref_img, sc["crop"], zoom=2)
-        c_plk, p_plk, s_plk = _crop_and_metrics(plk_img, ref_img, sc["crop"], zoom=2)
-        c_ref, _, _ = _crop_and_metrics(ref_img, ref_img, sc["crop"], zoom=2)
+        c_bic, p_bic, s_bic = _crop_and_metrics(bic_img, ref_img, sc["crop"], panel_size)
+        c_plk, p_plk, s_plk = _crop_and_metrics(plk_img, ref_img, sc["crop"], panel_size)
+        c_ref, _, _ = _crop_and_metrics(ref_img, ref_img, sc["crop"], panel_size)
 
         rows_4x.append(
             {
@@ -263,28 +311,22 @@ def generate(corpus_dir: Path, examples_dir: Path) -> None:
                 "tag": sc["tag"],
                 "panels": [
                     {
-                        "title": "Bicubic 4×",
+                        "title": "Bicubic 4× (Baseline)",
                         "meta": f"Crop PSNR {p_bic:.2f} dB · SSIM {s_bic:.4f}",
                         "accent": ACCENT_BASE,
                         "image": c_bic,
                     },
                     {
-                        "title": "v3.0 4x-quality (SPAN-ch52)",
-                        "meta": f"Crop PSNR {p_span:.2f} dB (+{p_span - p_bic:.2f}) · 18 FPS NPU",
-                        "accent": ACCENT_BLUE,
-                        "image": c_span,
-                    },
-                    {
-                        "title": "v3.0 4x-ceiling (RealPLKSR-LN 4× TTA)",
+                        "title": "npu-sr v3.0 — 4x-ceiling (RealPLKSR-LN 4× TTA)",
                         "meta": (
-                            f"Crop PSNR {p_plk:.2f} dB (+{p_plk - p_bic:.2f}) · SSIM {s_plk:.4f}"
+                            f"Crop PSNR {p_plk:.2f} dB (+{p_plk - p_bic:.2f} dB) · SSIM {s_plk:.4f}"
                         ),
                         "accent": ACCENT_GREEN,
                         "image": c_plk,
                     },
                     {
                         "title": "1080p Ground Truth",
-                        "meta": "Lossless 1080p reference",
+                        "meta": "Original lossless 1080p reference",
                         "accent": ACCENT_PURPLE,
                         "image": c_ref,
                     },
@@ -293,120 +335,107 @@ def generate(corpus_dir: Path, examples_dir: Path) -> None:
         )
 
     _render_grid(
-        "npu-sr v3.0 — 4× Super-Resolution on Qualcomm Hexagon NPU (270p → 1080p)",
-        "Strict QNNExecutionProvider (zero CPU fallback) · "
-        "Identical 200% nearest-neighbor crops · Zero post-sharpening",
+        "npu-sr v3.0 — 4× Super-Resolution Ceiling on Qualcomm Hexagon NPU (270p → 1080p)",
+        "100% live Hexagon NPU (strict QNNExecutionProvider, zero CPU fallback) · "
+        "Zero post-sharpening",
         rows_4x,
-        "Sources: Tears of Steel & Big Buck Bunny (Blender Foundation, CC BY 3.0) · "
+        "Sources: Tears of Steel (Blender Foundation / mango.blender.org, CC BY 3.0) · "
         "UI card (MIT) · Reproduced via scripts/create_v3_showcase.py",
         examples_dir / "v3-4x-comparison.png",
-        panel_w=350,
-        panel_h=236,
+        panel_w=panel_size[0],
+        panel_h=panel_size[1],
     )
 
     # =========================================================================
-    # FIGURE 2: 2x Ceiling & Real-World CRF26 Compression Rescue (540p -> 1080p)
+    # FIGURE 2: Real-World Compressed Video & Anime Restoration (270p CRF26 -> 1080p)
     # =========================================================================
-    # Row 1: Clean 2x ceiling (animated-fur — crisp ivy leaves, grass blades, rock texture)
-    fur_ref = _extract_rgb_frame(corpus_dir / "animated-fur-reference.mkv", 15, ffmpeg)
-    fur_lr = _extract_rgb_frame(corpus_dir / "animated-fur-low.mp4", 15, ffmpeg)
-    fur_bic = fur_lr.resize((1920, 1080), Image.Resampling.BICUBIC)
-    fur_v2 = _run_npu_image(fur_lr, "quicksrnet-small-y-x2", cache_dir, ensemble=1)
-    fur_span = _run_npu_image(fur_lr, "span-ch52-x2", cache_dir, ensemble=1)
-    fur_plk = _run_npu_image(fur_lr, "realplksr-ln-x2", cache_dir, ensemble=2)
-    fur_crop = (360, 110, 175, 118)  # Crisp ivy leaves & fine grass blades against stone
-
-    c1_bic, p1_bic, _ = _crop_and_metrics(fur_bic, fur_ref, fur_crop, zoom=2)
-    c1_v2, p1_v2, _ = _crop_and_metrics(fur_v2, fur_ref, fur_crop, zoom=2)
-    c1_span, p1_span, _ = _crop_and_metrics(fur_span, fur_ref, fur_crop, zoom=2)
-    c1_plk, p1_plk, _ = _crop_and_metrics(fur_plk, fur_ref, fur_crop, zoom=2)
-
-    # Row 2: Heavy H.264 CRF26 Compression Rescue (compressed-faces)
-    comp_ref = _extract_rgb_frame(corpus_dir / "compressed-faces-reference.mkv", 15, ffmpeg)
-    comp_lr = _extract_rgb_frame(corpus_dir / "compressed-faces-low.mp4", 15, ffmpeg)
-    comp_bic = comp_lr.resize((1920, 1080), Image.Resampling.BICUBIC)
-    comp_v2 = _run_npu_image(comp_lr, "quicksrnet-small-y-x2", cache_dir, ensemble=1)
-    comp_nomos = _run_npu_image(comp_lr, "span-nomos-x2", cache_dir, ensemble=1)
-    comp_crop = (565, 228, 175, 118)  # Full face, eye, ear & hair under heavy CRF26 compression
-
-    c2_bic, p2_bic, _ = _crop_and_metrics(comp_bic, comp_ref, comp_crop, zoom=2)
-    c2_v2, p2_v2, _ = _crop_and_metrics(comp_v2, comp_ref, comp_crop, zoom=2)
-    c2_nomos, p2_nomos, s2_nomos = _crop_and_metrics(comp_nomos, comp_ref, comp_crop, zoom=2)
-    c2_ref, _, _ = _crop_and_metrics(comp_ref, comp_ref, comp_crop, zoom=2)
-
-    rows_2x = [
+    scenes_restore = [
         {
-            "label": "1 · 2× Quality Ceiling — Fine Foliage & Stone (540p → 1080p, Big Buck Bunny)",
-            "tag": "v2.0 realtime vs v3.0 SPAN & RealPLKSR-LN · 200% crop",
-            "panels": [
-                {
-                    "title": "Bicubic 2×",
-                    "meta": f"Crop PSNR {p1_bic:.2f} dB",
-                    "accent": ACCENT_BASE,
-                    "image": c1_bic,
-                },
-                {
-                    "title": "v2.0 realtime (QuickSRNet Small Y)",
-                    "meta": f"Crop PSNR {p1_v2:.2f} dB (+{p1_v2 - p1_bic:.2f})",
-                    "accent": ACCENT_AMBER,
-                    "image": c1_v2,
-                },
-                {
-                    "title": "v3.0 ultra (SPAN-ch52 2×)",
-                    "meta": f"Crop PSNR {p1_span:.2f} dB (+{p1_span - p1_bic:.2f})",
-                    "accent": ACCENT_BLUE,
-                    "image": c1_span,
-                },
-                {
-                    "title": "v3.0 ceiling (RealPLKSR-LN 2× TTA)",
-                    "meta": f"Crop PSNR {p1_plk:.2f} dB (+{p1_plk - p1_bic:.2f})",
-                    "accent": ACCENT_GREEN,
-                    "image": c1_plk,
-                },
-            ],
+            "id": "dark-city",
+            "frame": 20,
+            "crop": (660, 310, 312, 208),  # Compressed sci-fi airship trusses & lights
+            "model": "realesrgan-x4plus",
+            "dn": None,
+            "model_title": "npu-sr v3.0 — restore-pro (Real-ESRGAN x4plus)",
+            "model_meta": "23-block RRDBNet on Hexagon NPU · clean deblock + sharp metal",
+            "label": "1 · Compressed Sci-Fi Structure (270p H.264 CRF26 → 1080p)",
+            "tag": "Tears of Steel · 150% crop",
         },
         {
-            "label": "2 · Real-World Compression Rescue (540p H.264 CRF26 → 1080p)",
-            "tag": "Deblocking & edge restoration · 200% crop",
-            "panels": [
-                {
-                    "title": "CRF26 Input (Bicubic 2×)",
-                    "meta": f"Crop PSNR {p2_bic:.2f} dB · visible block artifacts",
-                    "accent": ACCENT_BASE,
-                    "image": c2_bic,
-                },
-                {
-                    "title": "v2.0 realtime (QuickSRNet Small Y)",
-                    "meta": f"Crop PSNR {p2_v2:.2f} dB · preserves compression noise",
-                    "accent": ACCENT_AMBER,
-                    "image": c2_v2,
-                },
-                {
-                    "title": "v3.0 restore-2x (2xNomosUni SPAN)",
-                    "meta": f"Clean deblock + crisp edges · SSIM {s2_nomos:.4f}",
-                    "accent": ACCENT_GREEN,
-                    "image": c2_nomos,
-                },
-                {
-                    "title": "1080p Ground Truth",
-                    "meta": "Lossless 1080p reference",
-                    "accent": ACCENT_PURPLE,
-                    "image": c2_ref,
-                },
-            ],
+            "id": "animated-leaves",
+            "frame": 15,
+            "crop": (560, 280, 312, 208),  # Big Buck Bunny expressive face, fur & ears
+            "model": "realesrgan-x4plus",
+            "dn": None,
+            "model_title": "npu-sr v3.0 — restore-pro (Real-ESRGAN x4plus)",
+            "model_meta": "23-block RRDBNet on Hexagon NPU · clean deblock + crisp eyes",
+            "label": "2 · Compressed 3D Animation (270p H.264 CRF26 → 1080p)",
+            "tag": "Big Buck Bunny · 150% crop",
+        },
+        {
+            "id": "street-foliage",
+            "frame": 20,
+            "crop": (690, 165, 312, 208),  # Outdoor actor face, hair, patterned shirt & foliage
+            "model": "realesrgan-x4plus",
+            "dn": None,
+            "model_title": "npu-sr v3.0 — restore-pro (Real-ESRGAN x4plus)",
+            "model_meta": "23-block RRDBNet on Hexagon NPU · rescues outdoor faces & foliage",
+            "label": "3 · Compressed Outdoor Scene (270p H.264 CRF26 → 1080p)",
+            "tag": "Tears of Steel · 150% crop",
         },
     ]
 
+    rows_restore = []
+    for sc in scenes_restore:
+        ref_path = corpus_dir / f"{sc['id']}-reference.mkv"
+        ref_img = _extract_rgb_frame(ref_path, sc["frame"], ffmpeg)
+        lr_img = _downscale_lr(ref_path, sc["frame"], 480, 270, ffmpeg, crf=26)
+        bic_img = lr_img.resize((1920, 1080), Image.Resampling.BICUBIC)
+        rest_img = _run_npu_image(
+            lr_img, sc["model"], cache_dir, ensemble=1, denoise_strength=sc["dn"]
+        )
+
+        c_bic, p_bic, s_bic = _crop_and_metrics(bic_img, ref_img, sc["crop"], panel_size)
+        c_rest, p_rest, s_rest = _crop_and_metrics(rest_img, ref_img, sc["crop"], panel_size)
+        c_ref, _, _ = _crop_and_metrics(ref_img, ref_img, sc["crop"], panel_size)
+
+        rows_restore.append(
+            {
+                "label": sc["label"],
+                "tag": sc["tag"],
+                "panels": [
+                    {
+                        "title": "Compressed 270p Input (Bicubic 4×)",
+                        "meta": f"H.264 CRF26 · Crop PSNR {p_bic:.2f} dB · SSIM {s_bic:.4f}",
+                        "accent": ACCENT_BASE,
+                        "image": c_bic,
+                    },
+                    {
+                        "title": sc["model_title"],
+                        "meta": sc["model_meta"],
+                        "accent": ACCENT_BLUE,
+                        "image": c_rest,
+                    },
+                    {
+                        "title": "1080p Ground Truth",
+                        "meta": "Original lossless 1080p reference",
+                        "accent": ACCENT_PURPLE,
+                        "image": c_ref,
+                    },
+                ],
+            }
+        )
+
     _render_grid(
-        "npu-sr v3.0 — 2× Quality Ceiling & Compression Restoration on Hexagon NPU",
-        "Strict QNNExecutionProvider (zero CPU fallback) · "
-        "Identical 200% nearest-neighbor crops · Zero post-sharpening",
-        rows_2x,
-        "Sources: Big Buck Bunny & Tears of Steel (Blender Foundation, CC BY 3.0) · "
+        "npu-sr v3.0 — Real-World Blind Restoration 4× on Qualcomm Hexagon NPU",
+        "270p H.264 CRF26 compressed input → 1080p · 23-block Real-ESRGAN RRDBNet · "
+        "Strict QNNExecutionProvider",
+        rows_restore,
+        "Sources: Tears of Steel & Big Buck Bunny (Blender Foundation, CC BY 3.0) · "
         "Reproduced via scripts/create_v3_showcase.py",
-        examples_dir / "v3-2x-and-restore.png",
-        panel_w=350,
-        panel_h=236,
+        examples_dir / "v3-restore-comparison.png",
+        panel_w=panel_size[0],
+        panel_h=panel_size[1],
     )
 
 

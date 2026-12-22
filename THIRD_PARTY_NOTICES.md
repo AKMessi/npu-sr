@@ -195,7 +195,7 @@ It retains attribution in the image and adjacent documentation. Changes include
 retiming, crop, degradation, neural enhancement, labels and GIF conversion.
 Its license is CC BY 3.0; the repository's MIT license does not replace it.
 
-The `examples/v3-4x-comparison.png` and `examples/v3-2x-and-restore.png` comparison
+The `examples/v3-4x-comparison.png` and `examples/v3-restore-comparison.png` comparison
 sheets include redistributed crop adaptations of *Tears of Steel* and *Big Buck Bunny*,
 Blender Foundation ([mango.blender.org](https://mango.blender.org/) /
 [bigbuckbunny.org](https://www.bigbuckbunny.org/)), under

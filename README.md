@@ -14,17 +14,16 @@ dependency, and strict zero-fallback proofs.
 
 ## Visual Comparisons (Live Qualcomm Hexagon NPU Outputs)
 
-Every neural panel below was executed live on Qualcomm Hexagon NPU with strict
-`QNNExecutionProvider` proof (zero CPU fallback), identical 200% pixel-exact nearest-neighbor
-crops, and zero post-sharpening.
+Every neural panel below was executed **100% live on Qualcomm Hexagon NPU** with strict
+`QNNExecutionProvider` proof (zero CPU fallback) and zero post-sharpening.
 
-### 4× Super-Resolution (`270p → 1080p` — 16× pixel expansion)
+### 4× Super-Resolution Ceiling (`270p → 1080p` — `RealPLKSR-LN` 17×17 PLK + 4× TTA)
 
-![4x Hexagon NPU visual comparison: Bicubic vs SPAN-ch52 vs RealPLKSR-LN 4x TTA vs 1080p Ground Truth](examples/v3-4x-comparison.png)
+![4x Hexagon NPU ceiling comparison: Bicubic vs RealPLKSR-LN 4x TTA vs 1080p Ground Truth](examples/v3-4x-comparison.png)
 
-### 2× Quality Ceiling & Real-World Compression Rescue (`540p → 1080p`)
+### Real-World Blind Video Restoration (`270p H.264 CRF26 → 1080p` — 23-Block `Real-ESRGAN x4plus`)
 
-![2x Hexagon NPU quality ceiling and CRF26 compression restoration comparison](examples/v3-2x-and-restore.png)
+![4x Hexagon NPU blind restoration comparison: Compressed 270p Bicubic vs Real-ESRGAN x4plus vs 1080p Ground Truth](examples/v3-restore-comparison.png)
 
 *Sources: *Tears of Steel* & *Big Buck Bunny*, Blender Foundation ([mango.blender.org](https://mango.blender.org/) / [bigbuckbunny.org](https://www.bigbuckbunny.org/)), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); UI typography card (MIT). [Reproduction & attribution](examples/README.md).*
 

@@ -74,11 +74,11 @@ The script verifies reference, input and delivered hashes against
 
 ## v3.0 Hexagon NPU side-by-side comparison figures
 
-`v3-4x-comparison.png` (270p→1080p 4×: Bicubic vs `span-ch52-x4` vs `realplksr-ln-x4` 4× TTA
-vs 1080p reference) and `v3-2x-and-restore.png` (540p→1080p 2× ceiling & H.264 CRF26 rescue:
-Bicubic vs v2.0 `quicksrnet-small-y-x2` vs `span-ch52-x2` / `realplksr-ln-x2` / `span-nomos-x2`)
+`v3-4x-comparison.png` (270p→1080p 4× clean ceiling: Bicubic vs `realplksr-ln-x4` 4× TTA
+vs 1080p lossless reference) and `v3-restore-comparison.png` (270p H.264 CRF26 compressed
+input → 1080p blind restoration: Bicubic vs 23-block `realesrgan-x4plus` vs 1080p reference)
 are generated live on Qualcomm Hexagon NPU with strict `{"QNNExecutionProvider": 1}` proof,
-identical 200% nearest-neighbor pixel crops, and zero post-sharpening:
+identical nearest-neighbor pixel crops, and zero post-sharpening:
 
 ```powershell
 python scripts/create_v3_showcase.py
