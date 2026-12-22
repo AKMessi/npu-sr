@@ -120,9 +120,15 @@ def process_video_resumable(
     else:
         src_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
-        # Split video stream losslessly at IDR keyframes; Matroska accepts MJPEG/AVI/WebM cleanly.
-        split_ext = ".mp4" if source.suffix.lower() in {".mp4", ".m4v", ".mov"} else ".mkv"
+        # Split video stream losslessly at IDR keyframes; Matroska accepts MJPEG/AVI/MPEG-1/WebM.
+        src_ext = source.suffix.lower()
+        split_ext = ".mp4" if src_ext in {".mp4", ".m4v", ".mov"} else ".mkv"
         pattern = src_dir / f"seg_%05d{split_ext}"
+        mpeg_ps_flags = (
+            ["-fflags", "+genpts+igndts"]
+            if src_ext in {".dat", ".mpg", ".mpeg", ".vob", ".ts", ".m2ts"}
+            else []
+        )
         run_tool(
             [
                 str(ffmpeg),
@@ -130,6 +136,7 @@ def process_video_resumable(
                 "-nostdin",
                 "-v",
                 "error",
+                *mpeg_ps_flags,
                 "-i",
                 str(source.resolve()),
                 "-map",
