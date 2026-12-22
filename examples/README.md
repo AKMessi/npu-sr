@@ -71,3 +71,23 @@ python scripts/create_quality_example.py --directory <prepared-quality-directory
 
 The script verifies reference, input and delivered hashes against
 `benchmarks/v0.5/quality.json`. The earlier v0.4 preview remains historical.
+
+## v3.0 Hexagon NPU side-by-side comparison figures
+
+`v3-4x-comparison.png` (270p→1080p 4×: Bicubic vs `span-ch52-x4` vs `realplksr-ln-x4` 4× TTA
+vs 1080p reference) and `v3-2x-and-restore.png` (540p→1080p 2× ceiling & H.264 CRF26 rescue:
+Bicubic vs v2.0 `quicksrnet-small-y-x2` vs `span-ch52-x2` / `realplksr-ln-x2` / `span-nomos-x2`)
+are generated live on Qualcomm Hexagon NPU with strict `{"QNNExecutionProvider": 1}` proof,
+identical 200% nearest-neighbor pixel crops, and zero post-sharpening:
+
+```powershell
+python scripts/create_v3_showcase.py
+```
+
+Sources: *Tears of Steel* (Blender Foundation / [mango.blender.org](https://mango.blender.org/))
+and *Big Buck Bunny* (Blender Foundation / [bigbuckbunny.org](https://www.bigbuckbunny.org/)),
+[Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/), plus the
+project's original MIT UI typography card. These comparison sheets are CC BY 3.0 adaptations,
+separate from the repository's MIT code license. Changes: frame selection, bicubic downscaling
+and CRF26 compression, neural super-resolution on Hexagon NPU, identical 200% pixel-exact crop,
+metrics overlay, and composite PNG layout.

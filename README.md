@@ -5,12 +5,28 @@
 [![CI](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml/badge.svg)](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml)
 
 **2× and 4× image/video super-resolution, anime & real-world restoration, and denoising
-on Snapdragon X Windows 11 ARM64 laptops.** Pushes Qualcomm Hexagon NPUs from 128 FPS
+on Snapdragon X Windows 11 ARM64 laptops.** Pushes Qualcomm Hexagon NPUs from 128–222 FPS
 real-time video all the way to the **33-model SOTA quality ceiling** (CVPRW 2024 SPAN,
 ICCV 2023 SAFMN-L, CVPR 2024 17×17 RealPLKSR-LN, 23-block Real-ESRGAN RRDBNet, and
 AIMET QAT INT8 QuickSRNet-Large) with true 10-bit `uint16` NPU output, geometric
 self-ensemble (`--ensemble 2|4`), zero-ghosting temporal anti-flicker, zero PyTorch
 dependency, and strict zero-fallback proofs.
+
+## Visual Comparisons (Live Qualcomm Hexagon NPU Outputs)
+
+Every neural panel below was executed live on Qualcomm Hexagon NPU with strict
+`QNNExecutionProvider` proof (zero CPU fallback), identical 200% pixel-exact nearest-neighbor
+crops, and zero post-sharpening.
+
+### 4× Super-Resolution (`270p → 1080p` — 16× pixel expansion)
+
+![4x Hexagon NPU visual comparison: Bicubic vs SPAN-ch52 vs RealPLKSR-LN 4x TTA vs 1080p Ground Truth](examples/v3-4x-comparison.png)
+
+### 2× Quality Ceiling & Real-World Compression Rescue (`540p → 1080p`)
+
+![2x Hexagon NPU quality ceiling and CRF26 compression restoration comparison](examples/v3-2x-and-restore.png)
+
+*Sources: *Tears of Steel* & *Big Buck Bunny*, Blender Foundation ([mango.blender.org](https://mango.blender.org/) / [bigbuckbunny.org](https://www.bigbuckbunny.org/)), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); UI typography card (MIT). [Reproduction & attribution](examples/README.md).*
 
 ## What's New in v3.0 (Measured on Snapdragon X Plus X1P-42-100)
 
@@ -39,21 +55,24 @@ proof, D3D11VA hardware decode, and QCOM Media Foundation hardware encode (or tr
 - **Zero-Ghosting Motion-Gated Anti-Flicker (`--temporal-stabilize 0.0..0.5`):** 3×3 max-dilated LR motion mask + HR residual Tukey biweight + instant scene-cut reset damps static SR shimmer while hitting exact `0.0` weight on moving edges and cuts.
 - **Smart Resolution/FPS Bitrate & Archival Encoding:** `--bitrate auto` scales hardware AV1/HEVC/H.264 rates cleanly from 720p to 4K60; `--encode-preset fast|medium|slow` unlocks archival software `libx265`/`libsvtav1` efficiency.
 
-## Results and Examples
+## Historical Comparisons & Benchmarks
 
-The included MIT test card and actual QNN outputs:
+<details>
+<summary>Expand earlier v0.1–v0.5 test card and motion crop previews</summary>
 
 | Input | Bicubic 2× | ESPCN 2×, QNN NPU |
 | --- | --- | --- |
 | ![Input](examples/input.png) | ![Bicubic](examples/bicubic_2x.png) | ![NPU result](examples/npu_sr_2x.png) |
 
-Measured video crop comparison (reference / input / bicubic / QuickSRNet QNN):
+Measured v0.5 motion crop preview (reference / input / bicubic / QuickSRNet Small Y):
 
 ![Measured video comparison](examples/quality-v05.gif)
 
 Source: *Tears of Steel*, Blender Foundation / [mango.blender.org](https://mango.blender.org/),
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
 [Reproduction and attribution](examples/README.md).
+
+</details>
 
 Historical benchmark reports:
 [v0.1](benchmarks/snapdragon-x-plus.json) · [v0.2](benchmarks/v0.2/summary.md) ·

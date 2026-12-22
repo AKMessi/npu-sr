@@ -194,3 +194,13 @@ under [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by
 It retains attribution in the image and adjacent documentation. Changes include
 retiming, crop, degradation, neural enhancement, labels and GIF conversion.
 Its license is CC BY 3.0; the repository's MIT license does not replace it.
+
+The `examples/v3-4x-comparison.png` and `examples/v3-2x-and-restore.png` comparison
+sheets include redistributed crop adaptations of *Tears of Steel* and *Big Buck Bunny*,
+Blender Foundation ([mango.blender.org](https://mango.blender.org/) /
+[bigbuckbunny.org](https://www.bigbuckbunny.org/)), under
+[Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/),
+alongside original MIT UI typography artwork. Changes include frame extraction,
+downscaling/CRF26 degradation, neural super-resolution on Hexagon NPU, 200%
+nearest-neighbor pixel crop, metrics labels, and composite PNG layout. Their
+Blender-derived panels remain CC BY 3.0 independently of this repository's MIT license.
