@@ -85,6 +85,7 @@ class VideoSettings:
     color_standard: str = "preserve"
     precision: str = "fp16"
     stage2_precision: str | None = None
+    multi_frame: float = 0.0
 
 
 PRESETS = {
@@ -442,7 +443,10 @@ def process_video(
         raise SRException("Encode preset must be fast, medium, or slow.")
     validate_ensemble(settings.ensemble)
     validate_temporal_stabilize(settings.temporal_stabilize)
+    from .multiframe import MultiFrameFuser, multiframe_stream, validate_multi_frame
     from .quantize import validate_precision
+
+    validate_multi_frame(settings.multi_frame)
 
     prec1 = validate_precision(settings.precision)
     prec2 = (
@@ -1115,8 +1119,21 @@ def process_video(
         )
         watcher.start()
         assert encoder.process.stdin is not None
+        mf_fuser = (
+            MultiFrameFuser(
+                info.width,
+                info.height,
+                frame_format,
+                strength=settings.multi_frame,
+            )
+            if settings.multi_frame > 0.0
+            else None
+        )
+        frame_source = frames(decoder, info, frame_format, ring_size=ring_slots)
+        if mf_fuser is not None:
+            frame_source = multiframe_stream(frame_source, mf_fuser)
         queue_peaks = process_stream(
-            frames(decoder, info, frame_format, ring_size=ring_slots),
+            frame_source,
             enhance,
             lambda data: write_frame(encoder.process.stdin, data),
             record,
@@ -1318,6 +1335,8 @@ def process_video(
             "frame_format": settings.frame_format,
             "neural_strength": settings.neural_strength,
             "ensemble": settings.ensemble,
+            "multi_frame": settings.multi_frame,
+            "multi_frame_fusion": mf_fuser.evidence() if mf_fuser is not None else None,
             "temporal_stabilize": settings.temporal_stabilize,
             "temporal_stabilization": stabilizer_evidence,
             "preset": settings.preset,

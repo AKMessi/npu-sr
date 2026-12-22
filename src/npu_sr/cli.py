@@ -274,6 +274,11 @@ def parser() -> argparse.ArgumentParser:
         help="Zero-ghosting motion-gated temporal anti-flicker strength (0.0=off to 0.5)",
     )
     video.add_argument(
+        "--multi-frame",
+        type=float,
+        help="Motion-compensated 3-frame [t-1,t,t+1] VSR burst fusion strength (0.0=off to 1.0)",
+    )
+    video.add_argument(
         "--resume",
         action="store_true",
         help="Crash-safe keyframe-aligned segmented processing with atomic resume checkpoints",
@@ -315,6 +320,7 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--denoise-strength", type=float)
     batch.add_argument("--ensemble", type=int, choices=[1, 2, 4])
     batch.add_argument("--temporal-stabilize", type=float)
+    batch.add_argument("--multi-frame", type=float)
     batch.add_argument("--resume", action="store_true")
     batch.add_argument("--segment-seconds", type=positive, default=60)
     batch.add_argument("--ffmpeg", type=Path)
@@ -732,6 +738,8 @@ def _video(args: argparse.Namespace) -> int:
             else settings.precision
         )
         extras.append(f"precision={p_str}")
+    if settings.multi_frame > 0.0:
+        extras.append(f"multi_frame={settings.multi_frame}")
     extra_str = ("; " + "; ".join(extras)) if extras else ""
     print(
         f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}{extra_str}; "
@@ -852,6 +860,7 @@ def _batch(args: argparse.Namespace) -> int:
         "denoise_strength": args.denoise_strength,
         "ensemble": args.ensemble,
         "temporal_stabilize": args.temporal_stabilize,
+        "multi_frame": args.multi_frame,
         "ffmpeg": args.ffmpeg,
         "cache_dir": args.cache_dir,
         "include_audit_hashes": False,
