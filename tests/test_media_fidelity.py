@@ -238,7 +238,7 @@ def test_auto_rotate_preserve_sar_and_hdr_to_sdr_opt_in_paths(tmp_path: Path):
             str(rot_src),
         ]
     )
-    with pytest.raises(SRException, match="Rotated video"):
+    with pytest.raises(SRException, match="Rotated video.*--auto-rotate"):
         process_video(rot_src, tmp_path / "rot_fail.mp4", _base_cpu(ff))
     rot_rep = process_video(rot_src, tmp_path / "rot_ok.mp4", _base_cpu(ff, auto_rotate=True))
     # 64x48 rotated 90 deg becomes 48x64 -> upscaled 2x = 96x128 upright!
@@ -265,7 +265,7 @@ def test_auto_rotate_preserve_sar_and_hdr_to_sdr_opt_in_paths(tmp_path: Path):
             str(sar_src),
         ]
     )
-    with pytest.raises(SRException, match="Anamorphic"):
+    with pytest.raises(SRException, match="Anamorphic.*--preserve-sar"):
         process_video(sar_src, tmp_path / "sar_fail.mp4", _base_cpu(ff))
     sar_rep = process_video(sar_src, tmp_path / "sar_ok.mp4", _base_cpu(ff, preserve_sar=True))
     assert sar_rep["output"]["sample_aspect_ratio"] == "4:3"
@@ -302,7 +302,7 @@ def test_auto_rotate_preserve_sar_and_hdr_to_sdr_opt_in_paths(tmp_path: Path):
             str(hdr_src),
         ]
     )
-    with pytest.raises(SRException, match="HDR video"):
+    with pytest.raises(SRException, match="HDR video.*--hdr-to-sdr"):
         process_video(hdr_src, tmp_path / "hdr_fail.mp4", _base_cpu(ff))
     hdr_rep = process_video(
         hdr_src, tmp_path / "hdr_ok.mp4", _base_cpu(ff, frame_format="nv12", hdr_to_sdr=True)

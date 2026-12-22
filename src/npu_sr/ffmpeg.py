@@ -237,22 +237,25 @@ def probe(
     ):
         raise SRException("Video timing metadata must be finite.")
     is_vfr = fps != nominal
-    if (
-        not 0 < fps <= 240
-        or duration <= 0
-        or (is_vfr and not allow_vfr)
-        or (frames is not None and frames <= 0)
-    ):
+    if is_vfr and not allow_vfr:
+        raise SRException(
+            "Only constant-framerate video (1–240 FPS) is supported by default; "
+            "pass --allow-vfr for variable-framerate inputs."
+        )
+    if not 0 < fps <= 240 or duration <= 0 or (frames is not None and frames <= 0):
         raise SRException("Only constant-framerate video (1–240 FPS) is supported.")
     if allow_vfr and (is_vfr or fps.denominator > 1001):
         fps = _choose_cfr_fps(fps, nominal)
         frames = max(1, round(duration * float(fps)))
     sar = video.get("sample_aspect_ratio", "1:1")
     if sar not in {"1:1", "N/A"} and not preserve_sar:
-        raise SRException("Anamorphic video is unsupported; convert to square pixels first.")
+        raise SRException(
+            "Anamorphic video (non-square SAR) requires --preserve-sar "
+            "(or convert to square pixels first)."
+        )
     rotation = _extract_rotation(video)
     if rotation and not auto_rotate:
-        raise SRException("Rotated video is unsupported; normalize orientation first.")
+        raise SRException("Rotated video requires --auto-rotate (or normalize orientation first).")
     if auto_rotate and rotation in {90, 270}:
         width, height = height, width
     if width <= 0 or height <= 0 or width * height > 16_000_000 or width % 2 or height % 2:
@@ -260,7 +263,7 @@ def probe(
     color_transfer = video.get("color_transfer", "unknown")
     is_hdr = color_transfer in {"smpte2084", "arib-std-b67"}
     if is_hdr and not hdr_to_sdr:
-        raise SRException("HDR video is unsupported. Convert to SDR explicitly first.")
+        raise SRException("HDR video requires --hdr-to-sdr (or convert to SDR explicitly first).")
     return VideoInfo(
         width,
         height,
