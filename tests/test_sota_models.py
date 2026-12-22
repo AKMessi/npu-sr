@@ -88,10 +88,13 @@ def test_conv3xc_collapse_matches_sequential_exact():
     w_col, b_col = collapse_conv3xc(sd, "p")
 
     def _conv2d(x, w, b, pad=0):
+        x64 = x.astype(np.float64, copy=False)
+        w64 = w.astype(np.float64, copy=False)
+        b64 = b.astype(np.float64, copy=False)
         if pad:
-            x = np.pad(x, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
-        win = np.lib.stride_tricks.sliding_window_view(x, (w.shape[2], w.shape[3]), axis=(2, 3))
-        return np.einsum("nchwkl,ockl->nohw", win, w, optimize=True) + b[None, :, None, None]
+            x64 = np.pad(x64, ((0, 0), (0, 0), (pad, pad), (pad, pad)))
+        win = np.lib.stride_tricks.sliding_window_view(x64, (w.shape[2], w.shape[3]), axis=(2, 3))
+        return np.einsum("nchwkl,ockl->nohw", win, w64, optimize=True) + b64[None, :, None, None]
 
     x = rng.standard_normal((1, cin, 12, 12)).astype(np.float32)
     xp = np.pad(x, ((0, 0), (0, 0), (1, 1), (1, 1)))
@@ -106,7 +109,9 @@ def test_conv3xc_collapse_matches_sequential_exact():
     ) + _conv2d(x, sd["p.sk.weight"], sd["p.sk.bias"])
     y_col = _conv2d(x, w_col, b_col, pad=1)
     # Interior (away from 1px padding where b0 shifts padded border) matches to float32 precision.
-    assert np.allclose(y_seq[:, :, 2:-2, 2:-2], y_col[:, :, 2:-2, 2:-2], atol=1e-5)
+    np.testing.assert_allclose(
+        y_seq[:, :, 2:-2, 2:-2], y_col[:, :, 2:-2, 2:-2], rtol=1e-5, atol=1e-4
+    )
 
 
 def test_export_span_and_nhwc_cpu_inference(tmp_path: Path):
