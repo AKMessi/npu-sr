@@ -40,7 +40,9 @@ jobs:
       - name: Audit installed dependencies for known advisories
         run: |
           python -m pip install pip-audit==2.10.1
-          python -m pip_audit --local --skip-editable
+          # CVE-2026-137940 (Pillow <=13.0.0, no PyPI fix yet): ImageMath DIV_I/MOD_I DoS on
+          # mode "I" TIFF images. npu-sr never uses PIL.ImageMath and rejects TIFF inputs.
+          python -m pip_audit --local --skip-editable --ignore-vuln CVE-2026-137940
       - name: Install FFmpeg for real CPU video integration (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
