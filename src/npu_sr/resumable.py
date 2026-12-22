@@ -91,7 +91,11 @@ def process_video_resumable(
         s2_spec = manifest_spec(validate_model(resolve_model(settings.stage2_model)))
         scale *= s2_spec.scale
     target_w, target_h, pad_box = resolve_target_dimensions(
-        settings.target, info.width * scale, info.height * scale, pillarbox=settings.pillarbox
+        settings.target,
+        info.width * scale,
+        info.height * scale,
+        pillarbox=settings.pillarbox,
+        sar=info.sample_aspect_ratio if settings.preserve_sar else None,
     )
     final_size = pad_box if pad_box is not None else (target_w, target_h)
 

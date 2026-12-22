@@ -527,7 +527,11 @@ def process_video(
     scale = scale1 * scale2
     raw_out_w, raw_out_h = info.width * scale, info.height * scale
     target_w, target_h, pad_box = resolve_target_dimensions(
-        settings.target, raw_out_w, raw_out_h, pillarbox=settings.pillarbox
+        settings.target,
+        raw_out_w,
+        raw_out_h,
+        pillarbox=settings.pillarbox,
+        sar=info.sample_aspect_ratio if settings.preserve_sar else None,
     )
     final_size = pad_box if pad_box is not None else (target_w, target_h)
     effective_bitrate = resolve_bitrate(

@@ -156,12 +156,16 @@ _STANDARD_FPS: tuple[Fraction, ...] = (
 
 def _choose_cfr_fps(avg: Fraction, nominal: Fraction) -> Fraction:
     """Pick a clean CFR target framerate for --allow-vfr (MP4 & Media Foundation safe)."""
+    # Prefer nominal rate only when it closely matches avg (e.g. phone VFR 59.75 -> 60000/1001).
+    # MPEG-1/2 VCD/DVD streams often report field rate (50/1) as nominal while coded avg is 25/1.
     if (
         0 < nominal <= 240
         and nominal.denominator <= 1001
-        and 0.5 <= float(nominal) / float(avg) <= 2.0
+        and 0.95 <= float(nominal) / float(avg) <= 1.05
     ):
         return nominal
+    if 0 < avg <= 240 and avg.denominator <= 1001:
+        return avg
     avg_f = float(avg)
     nearest = min(_STANDARD_FPS, key=lambda rate: abs(float(rate) - avg_f))
     if abs(float(nearest) - avg_f) / avg_f <= 0.03:
@@ -571,6 +575,7 @@ _MP4_INCOMPATIBLE_AUDIO = frozenset(
         "vorbis",
         "flac",
         "opus",
+        "mp2",
     }
 )
 
@@ -583,19 +588,32 @@ TARGET_RESOLUTION_PRESETS: dict[str, tuple[int, int]] = {
 }
 
 
+def _parse_sar_ratio(sar: str | None) -> float:
+    """Parse FFmpeg sample_aspect_ratio like '178:163' into a float ratio (default 1.0)."""
+    if not sar or sar in {"1:1", "N/A", "unknown"}:
+        return 1.0
+    parts = sar.replace("/", ":").split(":")
+    if len(parts) != 2:
+        return 1.0
+    try:
+        num, den = int(parts[0]), int(parts[1])
+        return num / den if num > 0 and den > 0 else 1.0
+    except ValueError:
+        return 1.0
+
+
 def resolve_target_dimensions(
     target: str | None,
     base_width: int,
     base_height: int,
     *,
     pillarbox: bool = False,
+    sar: str | None = None,
 ) -> tuple[int, int, tuple[int, int] | None]:
     """Compute aspect-ratio-preserving even target dimensions and optional pad canvas.
 
-    Examples (for 4:3 base 1280x960):
-    - target=None -> (1280, 960, None)
-    - target='1080p', pillarbox=False -> (1440, 1080, None)
-    - target='1080p', pillarbox=True  -> (1440, 1080, (1920, 1080))
+    When an anamorphic SAR (e.g. PAL VCD 178:163) is supplied with --target, scales to
+    exact square-pixel (1:1 SAR) display proportions so every player renders true aspect ratio.
     """
     if target is None:
         if pillarbox:
@@ -613,8 +631,9 @@ def resolve_target_dimensions(
         box_w, box_h = int(match.group(1)), int(match.group(2))
         if box_w % 2 or box_h % 2 or box_w * box_h > 33_177_600:
             raise SRException("--target WxH dimensions must be even and at most 8K (7680x4320).")
-    scale_fit = min(box_w / base_width, box_h / base_height)
-    scaled_w = max(2, int(round((base_width * scale_fit) / 2.0)) * 2)
+    display_w = base_width * _parse_sar_ratio(sar)
+    scale_fit = min(box_w / display_w, box_h / base_height)
+    scaled_w = max(2, int(round((display_w * scale_fit) / 2.0)) * 2)
     scaled_h = max(2, int(round((base_height * scale_fit) / 2.0)) * 2)
     scaled_w = min(scaled_w, box_w)
     scaled_h = min(scaled_h, box_h)
@@ -770,7 +789,10 @@ def encode_args(
         vf_parts.append(f"pad={pad_size[0]}:{pad_size[1]}:{pad_x}:{pad_y}:black")
     if has_known_color:
         vf_parts.append("setparams=" + ":".join(setparams_tokens))
-    if preserve_sar and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:
+    if target_size is not None and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:
+        # --target already baked anamorphic SAR into true square pixels; tag 1:1 explicitly.
+        vf_parts.append("setsar=1")
+    elif preserve_sar and info.sample_aspect_ratio not in {"1:1", "N/A", "unknown"}:
         vf_parts.append(f"setsar={info.sample_aspect_ratio.replace(':', '/')}")
     if vf_parts:
         args += ["-vf", ",".join(vf_parts)]

@@ -144,3 +144,18 @@ def test_avi_mjpeg_mulaw_to_1080p_bt709_aac_mp4_and_resumable(tmp_path: Path):
     assert out_res.is_file()
     assert rep_res["output"]["resolution"] == [240, 180]
     assert rep_res["output"]["audio_codec"] == "aac"
+
+
+def test_vcd_mpeg1_fps_sar_and_mp2_audio() -> None:
+    from fractions import Fraction
+
+    from npu_sr.ffmpeg import _choose_cfr_fps
+
+    # PAL VCD MPEG-1 reports field rate 50/1 as nominal while coded avg is 25/1: must keep 25/1!
+    assert _choose_cfr_fps(Fraction(25, 1), Fraction(50, 1)) == Fraction(25, 1)
+    # Phone VFR 59.75 avg with 60000/1001 nominal stays 60000/1001.
+    assert _choose_cfr_fps(Fraction(1709500, 28609), Fraction(60000, 1001)) == Fraction(60000, 1001)
+    # VCD MP2 audio auto-transcodes to AAC in MP4 containers.
+    assert resolve_audio_mode("auto", ".mp4", "mp2") == "aac"
+    # PAL VCD 352x288 (4x -> 1408x1152) with SAR 178:163 scales to 1442x1080 square pixels.
+    assert resolve_target_dimensions("1080p", 1408, 1152, sar="178:163") == (1442, 1080, None)
