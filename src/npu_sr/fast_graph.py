@@ -34,38 +34,56 @@ class TilePlan:
     tile_count: int
 
 
+def _round_up(value: int, multiple: int) -> int:
+    return ((value + multiple - 1) // multiple) * multiple
+
+
 def plan_nhwc_geometry(width: int, height: int, spec: ModelSpec) -> TilePlan:
     """Choose full-frame NHWC when VTCM-efficient, else clean large NHWC tiles."""
     if width <= 0 or height <= 0:
         raise ValueError("Dimensions must be positive")
     heavy = spec.halo >= 12
+    mult = max(1, spec.tile_multiple)
     if spec.scale >= 4:
         max_pixels = _HEAVY_4X_MAX_PIXELS if heavy else _LIGHTWEIGHT_4X_MAX_PIXELS
-        target = 320 if heavy else 480
+        target_w = 320 if heavy else 480
+        target_h = target_w
     else:
         max_pixels = _HEAVY_2X_MAX_PIXELS if heavy else _LIGHTWEIGHT_2X_MAX_PIXELS
-        target = 512 if heavy else 640
+        target_w = 512 if heavy else 640
+        target_h = target_w
+    if spec.max_full_frame_pixels is not None:
+        max_pixels = min(max_pixels, spec.max_full_frame_pixels)
+        # Keep 16:9 inputs like 960x540 cleanly split into 2x2 VTCM-friendly tiles (~480x270 core).
+        target_w = min(target_w, 480)
+        target_h = min(target_h, 288)
     if width * height <= max_pixels:
+        tile_h = _round_up(height, mult)
+        tile_w = _round_up(width, mult)
         return TilePlan(
             full_frame=True,
-            tile_height=height,
-            tile_width=width,
+            tile_height=tile_h,
+            tile_width=tile_w,
             core_height=height,
             core_width=width,
             halo=0,
             tile_count=1,
         )
     # Choose tile cores that divide cleanly or stay near target to minimize padding.
-    cols = max(1, (width + target - 1) // target)
-    rows = max(1, (height + target - 1) // target)
+    cols = max(1, (width + target_w - 1) // target_w)
+    rows = max(1, (height + target_h - 1) // target_h)
     core_w = ((width + cols - 1) // cols + 1) & ~1
     core_h = ((height + rows - 1) // rows + 1) & ~1
     halo = spec.halo
+    tile_w = _round_up(core_w + 2 * halo, mult)
+    tile_h = _round_up(core_h + 2 * halo, mult)
+    core_w = tile_w - 2 * halo
+    core_h = tile_h - 2 * halo
     tile_count = ((width + core_w - 1) // core_w) * ((height + core_h - 1) // core_h)
     return TilePlan(
         full_frame=False,
-        tile_height=core_h + 2 * halo,
-        tile_width=core_w + 2 * halo,
+        tile_height=tile_h,
+        tile_width=tile_w,
         core_height=core_h,
         core_width=core_w,
         halo=halo,

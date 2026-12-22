@@ -19,13 +19,29 @@ from .quicksr import (
     read_quicksr,
     read_quicksr_encodings,
 )
-from .realesrgan import blend_srvgg_weights, export_srvgg, read_srvgg
+from .realesrgan import (
+    blend_srvgg_weights,
+    export_rrdb,
+    export_srvgg,
+    read_rrdb,
+    read_srvgg,
+)
+from .sota_models import (
+    export_edsr,
+    export_realplksr_ln,
+    export_safmn,
+    export_span,
+    read_safetensors,
+    read_torch_checkpoint,
+)
 from .weights import read_dncnn
 
 FSRCNN_REVISION = "6a4812c4ef1c4f5947d79beafa32a05a6eb4a94d"
 LAPSRN_REVISION = "fc51c90af1b5801a357abc919160d7ff4f24b997"
 AIMET_BASE = "https://github.com/quic/aimet-model-zoo/releases/download/phase_2_january_artifacts"
 REALESRGAN_BASE = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0"
+REALESRGAN_RELEASES = "https://github.com/xinntao/Real-ESRGAN/releases/download"
+OPENMODELDB_SPAN = "https://github.com/OpenModelDB/model-hub/releases/download/span"
 
 _QUICKSR_SMALL_2X = (
     f"{AIMET_BASE}/quicksrnet_small_2x_checkpoint_float32.pth.tar",
@@ -54,6 +70,14 @@ _QUICKSR_SMALL_2X_INT8 = (
 _QUICKSR_MEDIUM_2X_INT8 = (
     f"{AIMET_BASE}/quicksrnet_medium_2x_checkpoint_int8.pth",
     "5cb4f69304a0726f52621340471638e564d7412a00e8476e2f581231613f7e75",
+)
+_QUICKSR_LARGE_2X_INT8 = (
+    f"{AIMET_BASE}/quicksrnet_large_2x_checkpoint_int8.pth",
+    "ea7e5b59f68c373e342c66b6bbd5fa886128673a0c1011d9ab95298c24267b33",
+)
+_QUICKSR_LARGE_4X_INT8 = (
+    f"{AIMET_BASE}/quicksrnet_large_4x_checkpoint_int8.pth",
+    "bf2aa4e533932ff0b1bb5c47a2b5446d0f442a67c501a95d4b6221a4a933529c",
 )
 
 SOURCES = {
@@ -84,8 +108,53 @@ SOURCES = {
     "QuickSRNet-medium-rgb-x2": _QUICKSR_MEDIUM_2X,
     "QuickSRNet-medium-rgb-x2-int8": _QUICKSR_MEDIUM_2X_INT8,
     "QuickSRNet-large-rgb-x2": _QUICKSR_LARGE_2X,
+    "QuickSRNet-large-rgb-x2-int8": _QUICKSR_LARGE_2X_INT8,
     "QuickSRNet-medium-rgb-x4": _QUICKSR_MEDIUM_4X,
     "QuickSRNet-large-rgb-x4": _QUICKSR_LARGE_4X,
+    "QuickSRNet-large-rgb-x4-int8": _QUICKSR_LARGE_4X_INT8,
+    "SPAN-ch52-x2": (
+        f"{OPENMODELDB_SPAN}/2x-spanx2_ch52.safetensors",
+        "21f04f2f3234acefe737cf07186b1fbc155e0ca5b7f63e089fab85c89110efb0",
+    ),
+    "SPAN-ch52-x4": (
+        f"{OPENMODELDB_SPAN}/4x-spanx4_ch52.safetensors",
+        "75b9169bfc851ccd2893423e9027a545537b7b7d62de5d5161dec9be797b161d",
+    ),
+    "SPAN-nomos-ldl-x2": (
+        "https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl/resolve/main"
+        "/2xNomosUni_span_multijpg_ldl.safetensors",
+        "a3d35e01b8b71b4b3041ad1686f8ebd7bc4e1f3a10378319c2ac61c78b67012a",
+    ),
+    "EDSR-base-x2": (
+        "https://huggingface.co/eugenesiow/edsr-base/resolve/main/pytorch_model_2x.pt",
+        "b709bea0d3e3a7a1c84eb1eaa6e5e777f176edcfca00b3b5acde5320eb630211",
+    ),
+    "EDSR-base-x4": (
+        "https://huggingface.co/eugenesiow/edsr-base/resolve/main/pytorch_model_4x.pt",
+        "9302a679cf3e656a8aefd4ae7cfae4dd86ca60b2e1c50fbe9e06dde9767d32ad",
+    ),
+    "SAFMN-L-x2": (
+        "https://huggingface.co/Meloo/SAFMN/resolve/main/SAFMN_L_DF2K_x2.pth",
+        "22489bd67b59fe04b2d69e29e0a01aa0bc5389577eef4e755d60160004830351",
+    ),
+    "SAFMN-L-x4": (
+        "https://huggingface.co/Meloo/SAFMN/resolve/main/SAFMN_L_DF2K_x4.pth",
+        "51732de198284e2baea8b9598438ec1411af3b98fae12a6b6c87d7ebec07219d",
+    ),
+    "RealPLKSR-LN-x2": (
+        "https://huggingface.co/Acly/PLKSR/resolve/main"
+        "/2x_DF2K_Redux_RealPLKSRLayerNorm_450k_fp16.safetensors",
+        "0545ce2d2a3f3d2d9586e8971825c90722a419e01a831ef78d087d2f749aa02e",
+    ),
+    "RealPLKSR-LN-x4": (
+        "https://huggingface.co/Acly/PLKSR/resolve/main"
+        "/4x_DF2K_Redux_RealPLKSRLayerNorm_50k_fp16.safetensors",
+        "0ae3482880fa0116dc1c0b4b266878d5bcc27399ca8e0b9977062e2b981b79f4",
+    ),
+    "SRVGGNetCompact-anime-x2": (
+        f"{REALESRGAN_RELEASES}/v0.2.3.0/RealESRGANv2-animevideo-xsx2.pth",
+        "27985aa2198711ecd72f9bb274ec7b164e018fc9ce2933daaa7c7ab36a2bd3fe",
+    ),
     "SRVGGNetCompact-anime-x4": (
         f"{REALESRGAN_BASE}/realesr-animevideov3.pth",
         "b8a8376811077954d82ca3fcf476f1ac3da3e8a68a4f4d71363008000a18b75d",
@@ -93,6 +162,22 @@ SOURCES = {
     "SRVGGNetCompact-general-x4": (
         f"{REALESRGAN_BASE}/realesr-general-x4v3.pth",
         "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+    ),
+    "RRDBNet-anime-6B-x4": (
+        f"{REALESRGAN_RELEASES}/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
+        "f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
+    ),
+    "RRDBNet-x2plus": (
+        f"{REALESRGAN_RELEASES}/v0.2.1/RealESRGAN_x2plus.pth",
+        "49fafd45f8fd7aa8d31ab2a22d14d91b536c34494a5cfe31eb5d89c2fa266abb",
+    ),
+    "RRDBNet-esrnet-x4": (
+        f"{REALESRGAN_RELEASES}/v0.1.1/RealESRNet_x4plus.pth",
+        "a820b9bde89a874d7599d545567308ce6c128fc8754a53208eda016d40aa81df",
+    ),
+    "RRDBNet-x4plus": (
+        f"{REALESRGAN_RELEASES}/v0.1.0/RealESRGAN_x4plus.pth",
+        "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
     ),
 }
 
@@ -104,6 +189,14 @@ AUX_SOURCES = {
     "QuickSRNet-medium-rgb-x2-int8": (
         f"{AIMET_BASE}/quicksrnet_medium_2x_checkpoint_int8_params_only.encodings",
         "0850298a06709c172337d41bd55124cdb9f1df680ac9d7acd41fabfbd741bd07",
+    ),
+    "QuickSRNet-large-rgb-x2-int8": (
+        f"{AIMET_BASE}/quicksrnet_large_2x_checkpoint_int8_params_only.encodings",
+        "48e2923411d59a70d3e613ea0033dc1ec7336f660a768effdd9e32cc6cb33c89",
+    ),
+    "QuickSRNet-large-rgb-x4-int8": (
+        f"{AIMET_BASE}/quicksrnet_large_4x_checkpoint_int8_params_only.encodings",
+        "fe9bb16ec6791b23bfc0ef2ffa0e275b12e341d0148e6e90d148faafb5b37607",
     ),
     "SRVGGNetCompact-general-wdn-x4": (
         f"{REALESRGAN_BASE}/realesr-general-wdn-x4v3.pth",
@@ -250,13 +343,14 @@ def export_model(weights: dict[str, np.ndarray], spec: ModelSpec, path: Path) ->
 
 
 def _download_verified(
-    directory: Path, source: str, digest: str, max_bytes: int = 8_000_001
+    directory: Path, source: str, digest: str, max_bytes: int = 80_000_001
 ) -> Path:
     upstream = directory / source.rsplit("/", 1)[1]
     if not upstream.is_file() or sha256(upstream) != digest:
         temporary = upstream.with_suffix(".download")
         try:
-            with urllib.request.urlopen(source, timeout=120) as response:
+            request = urllib.request.Request(source, headers={"User-Agent": "npu-sr"})
+            with urllib.request.urlopen(request, timeout=300) as response:
                 data = response.read(max_bytes)
             temporary.write_bytes(data)
             if sha256(temporary) != digest:
@@ -297,6 +391,22 @@ def acquire_model(identifier: str, directory: Path) -> Path:
         num_conv = 16 if "anime" in spec.architecture else 32
         weights = read_srvgg(data, num_conv, spec.scale)
         export_srvgg(weights, spec, path, num_conv=num_conv)
+    elif spec.architecture.startswith("RRDBNet-"):
+        num_block = 6 if "6B" in spec.architecture else 23
+        weights = read_rrdb(data, num_block, spec.scale)
+        export_rrdb(weights, spec, path, num_block=num_block)
+    elif spec.architecture.startswith("SPAN-"):
+        weights = read_safetensors(data)
+        export_span(weights, spec, path)
+    elif spec.architecture.startswith("EDSR-"):
+        weights = read_torch_checkpoint(data, prefer_keys=("state_dict",))
+        export_edsr(weights, spec, path)
+    elif spec.architecture.startswith("SAFMN-"):
+        weights = read_torch_checkpoint(data, prefer_keys=("params_ema", "params"))
+        export_safmn(weights, spec, path)
+    elif spec.architecture.startswith("RealPLKSR-"):
+        weights = read_safetensors(data)
+        export_realplksr_ln(weights, spec, path)
     else:
         weights = read_dncnn(data) if spec.architecture == "DnCNN" else read_constants(data)
         export_model(weights, spec, path)
@@ -355,6 +465,59 @@ def acquire_blended_general(directory: Path, denoise_strength: float) -> Path:
         "source_sha256": gen_digest,
         "wdn_source": wdn_source,
         "wdn_sha256": wdn_digest,
+        "denoise_strength": denoise_strength,
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return out_path
+
+
+def acquire_blended_rrdb(directory: Path, denoise_strength: float) -> Path:
+    """Create a cached RealESRGAN_x4plus + RealESRNet_x4plus DNI blended ONNX model + manifest.
+
+    denoise_strength=0.0 returns pure RealESRGAN_x4plus (crisp GAN); 1.0 returns pure
+    RealESRNet_x4plus (smooth PSNR); intermediate values linearly blend the 23-RRDB weights.
+    """
+    if not 0.0 <= denoise_strength <= 1.0:
+        raise SRException("Denoise strength must be between 0.0 and 1.0.")
+    if denoise_strength == 0.0:
+        path = model_path(directory, "realesrgan-x4plus")
+        return path if path.is_file() else acquire_model("realesrgan-x4plus", directory)
+    if denoise_strength == 1.0:
+        path = model_path(directory, "realesrnet-x4plus")
+        return path if path.is_file() else acquire_model("realesrnet-x4plus", directory)
+    spec = model_spec("realesrgan-x4plus")
+    directory.mkdir(parents=True, exist_ok=True)
+    gan_source, gan_digest = SOURCES["RRDBNet-x4plus"]
+    net_source, net_digest = SOURCES["RRDBNet-esrnet-x4"]
+    tag = f"{int(round(denoise_strength * 100)):03d}"
+    blended_dir = directory / "dni"
+    blended_dir.mkdir(parents=True, exist_ok=True)
+    out_path = blended_dir / f"realesrgan-x4plus-dn{tag}.onnx"
+    manifest_path = out_path.with_suffix(".json")
+    if out_path.is_file() and manifest_path.is_file():
+        return out_path
+    gan_file = _download_verified(directory, gan_source, gan_digest)
+    net_file = _download_verified(directory, net_source, net_digest)
+    w_gan = read_rrdb(gan_file.read_bytes(), num_block=23, scale=4)
+    w_net = read_rrdb(net_file.read_bytes(), num_block=23, scale=4)
+    w_blend = blend_srvgg_weights(w_gan, w_net, denoise_strength)
+    export_rrdb(
+        w_blend,
+        spec,
+        out_path,
+        num_block=23,
+        adaptation=(
+            f"DNI blend ({1.0 - denoise_strength:.2f} RealESRGAN_x4plus"
+            f" + {denoise_strength:.2f} RealESRNet_x4plus)"
+        ),
+    )
+    manifest = spec.info() | {
+        "name": f"realesrgan-x4plus (dn={denoise_strength:.2f})",
+        "sha256": sha256(out_path),
+        "source": gan_source,
+        "source_sha256": gan_digest,
+        "esrnet_source": net_source,
+        "esrnet_sha256": net_digest,
         "denoise_strength": denoise_strength,
     }
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

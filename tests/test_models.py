@@ -125,12 +125,30 @@ def test_bad_download_hash(tmp_path, monkeypatch):
     assert not list(tmp_path.iterdir())
 
 
+def _structured_test_tensor(shape: list[int]) -> np.ndarray:
+    """Deterministic multi-frequency image tensor (gradients + step edges + grain)."""
+    _, channels, height, width = shape
+    yy, xx = np.meshgrid(
+        np.linspace(0.0, 1.0, height, dtype=np.float32),
+        np.linspace(0.0, 1.0, width, dtype=np.float32),
+        indexing="ij",
+    )
+    planes = [
+        0.5 + 0.3 * np.sin(2.0 * np.pi * (3.0 * xx + 2.0 * yy)) + 0.1 * ((xx > 0.45) & (xx < 0.55)),
+        0.5 + 0.3 * np.cos(2.0 * np.pi * (4.0 * yy - xx)) + 0.1 * ((yy > 0.3) & (yy < 0.35)),
+        0.45 + 0.25 * np.sin(2.0 * np.pi * (5.0 * xx * yy)),
+    ]
+    image = np.stack(planes[:channels], axis=0).astype(np.float32)
+    grain = np.random.default_rng(42).normal(0.0, 0.025, image.shape).astype(np.float32)
+    return np.clip(image + grain, 0.05, 0.95)[None, ...].astype(np.float32)
+
+
 @pytest.mark.npu
 @pytest.mark.parametrize("identifier", list(MODELS))
 def test_all_models_strict_qnn_and_numerical_agreement(identifier):
     path = model_path(identifier=identifier)
     cpu, npu = Runtime(path, "cpu"), Runtime(path, "npu")
-    tensor = np.random.default_rng(42).uniform(0.2, 0.8, cpu.input_shape).astype(np.float32)
+    tensor = _structured_test_tensor(cpu.input_shape)
     expected = cpu.run(tensor)
     mae_limit = 0.005 if cpu.spec.quantized else 0.003
     max_limit = 0.045 if cpu.spec.quantized else 0.035

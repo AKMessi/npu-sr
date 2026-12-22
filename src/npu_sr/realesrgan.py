@@ -200,3 +200,180 @@ def export_srvgg(
     )
     onnx.checker.check_model(model)
     onnx.save(model, path)
+
+
+def expected_rrdb_shapes(
+    num_block: int, scale: int = 4, num_feat: int = 64, num_grow_ch: int = 32
+) -> dict[str, tuple[int, ...]]:
+    """Exact RRDBNet parameter shapes for RealESRGAN x2plus, x4plus, x4plus_anime_6B, RealESRNet."""
+    if num_block not in {6, 23} or scale not in {2, 4}:
+        raise ValueError("Unsupported RRDBNet configuration")
+    in_ch = 12 if scale == 2 else 3
+    shapes: dict[str, tuple[int, ...]] = {
+        "conv_first.weight": (num_feat, in_ch, 3, 3),
+        "conv_first.bias": (num_feat,),
+        "conv_body.weight": (num_feat, num_feat, 3, 3),
+        "conv_body.bias": (num_feat,),
+        "conv_up1.weight": (num_feat, num_feat, 3, 3),
+        "conv_up1.bias": (num_feat,),
+        "conv_up2.weight": (num_feat, num_feat, 3, 3),
+        "conv_up2.bias": (num_feat,),
+        "conv_hr.weight": (num_feat, num_feat, 3, 3),
+        "conv_hr.bias": (num_feat,),
+        "conv_last.weight": (3, num_feat, 3, 3),
+        "conv_last.bias": (3,),
+    }
+    for bi in range(num_block):
+        for rdb in range(1, 4):
+            p = f"body.{bi}.rdb{rdb}"
+            for ci in range(1, 5):
+                cin = num_feat + (ci - 1) * num_grow_ch
+                shapes[f"{p}.conv{ci}.weight"] = (num_grow_ch, cin, 3, 3)
+                shapes[f"{p}.conv{ci}.bias"] = (num_grow_ch,)
+            shapes[f"{p}.conv5.weight"] = (num_feat, num_feat + 4 * num_grow_ch, 3, 3)
+            shapes[f"{p}.conv5.bias"] = (num_feat,)
+    return shapes
+
+
+def read_rrdb(data: bytes, num_block: int, scale: int = 4) -> dict[str, np.ndarray]:
+    """Read a hash-verified Real-ESRGAN RRDBNet checkpoint safely without PyTorch."""
+    from .sota_models import read_torch_checkpoint
+
+    tensors = read_torch_checkpoint(
+        data,
+        prefer_keys=("params_ema", "params"),
+        max_bytes=75_000_000,
+        max_uncompressed=160_000_000,
+        max_storage_elems=20_000_000,
+    )
+    shapes = expected_rrdb_shapes(num_block, scale)
+    if set(tensors) != set(shapes) or any(tensors[k].shape != v for k, v in shapes.items()):
+        raise ValueError("Real-ESRGAN checkpoint keys/shapes do not match RRDBNet")
+    return tensors
+
+
+def export_rrdb(
+    weights: dict[str, np.ndarray],
+    spec: ModelSpec,
+    path: Path,
+    *,
+    num_block: int,
+    adaptation: str = "native 3-channel RGB RRDBNet export with QNN-native PRelu(0.2)",
+) -> None:
+    """Export RRDBNet (6-block anime or 23-block x2plus/x4plus/ESRNet) for QNN HTP."""
+    shapes = expected_rrdb_shapes(num_block, spec.scale)
+    if set(weights) != set(shapes) or any(weights[k].shape != v for k, v in shapes.items()):
+        raise ValueError("Real-ESRGAN RRDBNet export weights do not match architecture")
+    inits = [
+        numpy_helper.from_array(np.array(0.0, np.float32), "minimum"),
+        numpy_helper.from_array(np.array(1.0, np.float32), "maximum"),
+        numpy_helper.from_array(np.array(0.2, np.float32), "res_scale"),
+        numpy_helper.from_array(np.full((32, 1, 1), 0.2, np.float32), "slope32"),
+        numpy_helper.from_array(np.full((64, 1, 1), 0.2, np.float32), "slope64"),
+        numpy_helper.from_array(np.array([], np.float32), "roi"),
+        numpy_helper.from_array(np.array([1.0, 1.0, 2.0, 2.0], np.float32), "sc2"),
+    ]
+    nodes = []
+    if spec.scale == 2:
+        # ONNX SpaceToDepth(2) produces DCR channel order (s*s, C); PyTorch pixel_unshuffle(2)
+        # produces CRD (C, s*s). Permute conv_first input channels CRD -> DCR identically.
+        nodes.append(helper.make_node("SpaceToDepth", ["input"], ["unshuffled"], blocksize=2))
+        cf_w = (
+            weights["conv_first.weight"]
+            .reshape(64, 3, 4, 3, 3)
+            .transpose(0, 2, 1, 3, 4)
+            .reshape(64, 12, 3, 3)
+            .copy()
+        )
+        first_in = "unshuffled"
+    else:
+        cf_w = weights["conv_first.weight"]
+        first_in = "input"
+    inits.append(numpy_helper.from_array(cf_w.astype(np.float32), "conv_first.weight"))
+    inits.append(
+        numpy_helper.from_array(weights["conv_first.bias"].astype(np.float32), "conv_first.bias")
+    )
+    nodes.append(
+        helper.make_node(
+            "Conv", [first_in, "conv_first.weight", "conv_first.bias"], ["feat0"], pads=[1, 1, 1, 1]
+        )
+    )
+
+    def _add_conv(inp: str, wk: str, bk: str, out_name: str, scale_w: float = 1.0) -> None:
+        wt = weights[wk] * scale_w if scale_w != 1.0 else weights[wk]
+        bt = weights[bk] * scale_w if scale_w != 1.0 else weights[bk]
+        inits.append(numpy_helper.from_array(wt.astype(np.float32), wk))
+        inits.append(numpy_helper.from_array(bt.astype(np.float32), bk))
+        nodes.append(helper.make_node("Conv", [inp, wk, bk], [out_name], pads=[1, 1, 1, 1]))
+
+    cur = "feat0"
+    for bi in range(num_block):
+        r_cur = cur
+        for rdb in range(1, 4):
+            p = f"body.{bi}.rdb{rdb}"
+            tag = f"b{bi}_r{rdb}"
+            _add_conv(r_cur, f"{p}.conv1.weight", f"{p}.conv1.bias", f"{tag}_c1")
+            nodes.append(helper.make_node("PRelu", [f"{tag}_c1", "slope32"], [f"{tag}_a1"]))
+            nodes.append(helper.make_node("Concat", [r_cur, f"{tag}_a1"], [f"{tag}_k2"], axis=1))
+            _add_conv(f"{tag}_k2", f"{p}.conv2.weight", f"{p}.conv2.bias", f"{tag}_c2")
+            nodes.append(helper.make_node("PRelu", [f"{tag}_c2", "slope32"], [f"{tag}_a2"]))
+            nodes.append(
+                helper.make_node("Concat", [r_cur, f"{tag}_a1", f"{tag}_a2"], [f"{tag}_k3"], axis=1)
+            )
+            _add_conv(f"{tag}_k3", f"{p}.conv3.weight", f"{p}.conv3.bias", f"{tag}_c3")
+            nodes.append(helper.make_node("PRelu", [f"{tag}_c3", "slope32"], [f"{tag}_a3"]))
+            nodes.append(
+                helper.make_node(
+                    "Concat", [r_cur, f"{tag}_a1", f"{tag}_a2", f"{tag}_a3"], [f"{tag}_k4"], axis=1
+                )
+            )
+            _add_conv(f"{tag}_k4", f"{p}.conv4.weight", f"{p}.conv4.bias", f"{tag}_c4")
+            nodes.append(helper.make_node("PRelu", [f"{tag}_c4", "slope32"], [f"{tag}_a4"]))
+            nodes.append(
+                helper.make_node(
+                    "Concat",
+                    [r_cur, f"{tag}_a1", f"{tag}_a2", f"{tag}_a3", f"{tag}_a4"],
+                    [f"{tag}_k5"],
+                    axis=1,
+                )
+            )
+            _add_conv(f"{tag}_k5", f"{p}.conv5.weight", f"{p}.conv5.bias", f"{tag}_c5", scale_w=0.2)
+            nodes.append(helper.make_node("Add", [f"{tag}_c5", r_cur], [f"{tag}_out"]))
+            r_cur = f"{tag}_out"
+        nodes.append(helper.make_node("Mul", [r_cur, "res_scale"], [f"b{bi}_scaled"]))
+        nodes.append(helper.make_node("Add", [f"b{bi}_scaled", cur], [f"b{bi}_out"]))
+        cur = f"b{bi}_out"
+
+    _add_conv(cur, "conv_body.weight", "conv_body.bias", "body_c")
+    nodes.append(helper.make_node("Add", ["feat0", "body_c"], ["body_sum"]))
+    nodes.append(helper.make_node("Resize", ["body_sum", "roi", "sc2"], ["up1_r"], mode="nearest"))
+    _add_conv("up1_r", "conv_up1.weight", "conv_up1.bias", "up1_c")
+    nodes.append(helper.make_node("PRelu", ["up1_c", "slope64"], ["up1_a"]))
+    nodes.append(helper.make_node("Resize", ["up1_a", "roi", "sc2"], ["up2_r"], mode="nearest"))
+    _add_conv("up2_r", "conv_up2.weight", "conv_up2.bias", "up2_c")
+    nodes.append(helper.make_node("PRelu", ["up2_c", "slope64"], ["up2_a"]))
+    _add_conv("up2_a", "conv_hr.weight", "conv_hr.bias", "hr_c")
+    nodes.append(helper.make_node("PRelu", ["hr_c", "slope64"], ["hr_a"]))
+    _add_conv("hr_a", "conv_last.weight", "conv_last.bias", "last_c")
+    nodes.append(helper.make_node("Clip", ["last_c", "minimum", "maximum"], ["output"]))
+    graph = helper.make_graph(
+        nodes,
+        spec.identifier,
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, spec.input_shape)],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, spec.output_shape)],
+        inits,
+    )
+    model = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", spec.opset)], producer_name="npu-sr"
+    )
+    model.ir_version = 8
+    helper.set_model_props(
+        model,
+        {
+            "license": spec.license,
+            "version": spec.version,
+            "adaptation": adaptation,
+        },
+    )
+    onnx.checker.check_model(model)
+    onnx.save(model, path)

@@ -251,11 +251,21 @@ class FastNV12Enhancer:
         self._ring = [bytearray(out_total) for _ in range(ring_size)] if ring_size else None
         self._ring_idx = 0
 
-        # Pre-allocate tiled scratch buffers only when tiling is required.
+        self._pad_full = plan.full_frame and (
+            plan.tile_height != info.height or plan.tile_width != info.width
+        )
+        # Pre-allocate scratch buffers when tiling or full-frame alignment padding is needed.
         if not plan.full_frame:
             pad_h = info.height + (-info.height % plan.core_height) + 2 * plan.halo
             pad_w = info.width + (-info.width % plan.core_width) + 2 * plan.halo
             self._padded_y = np.empty((pad_h, pad_w), dtype=np.uint8)
+            self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 1), dtype=np.uint8)
+            self._tile_out = np.empty(
+                (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 1),
+                dtype=self.out_np_dtype,
+            )
+        elif self._pad_full:
+            self._padded_y = None
             self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 1), dtype=np.uint8)
             self._tile_out = np.empty(
                 (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 1),
@@ -310,12 +320,28 @@ class FastNV12Enhancer:
         pre_ms = (perf_counter() - started) * 1000
 
         if self.plan.full_frame:
-            y_in = np.frombuffer(raw, np.uint8, self.in_y_bytes).reshape(
-                1, info.height, info.width, 1
-            )
-            t_inf = perf_counter()
-            self.runtime.run_into(y_in, y_out)
-            inf_ms = (perf_counter() - t_inf) * 1000
+            if self._pad_full:
+                assert self._tile_in is not None and self._tile_out is not None
+                src_y = np.frombuffer(raw, np.uint8, self.in_y_bytes).reshape(
+                    info.height, info.width
+                )
+                buf = self._tile_in[0, :, :, 0]
+                buf[: info.height, : info.width] = src_y
+                if self.plan.tile_width > info.width:
+                    buf[: info.height, info.width :] = src_y[:, -1:]
+                if self.plan.tile_height > info.height:
+                    buf[info.height :, :] = buf[info.height - 1 : info.height, :]
+                t_inf = perf_counter()
+                self.runtime.run_into(self._tile_in, self._tile_out)
+                inf_ms = (perf_counter() - t_inf) * 1000
+                y_out[0] = self._tile_out[0, : self.out_height, : self.out_width]
+            else:
+                y_in = np.frombuffer(raw, np.uint8, self.in_y_bytes).reshape(
+                    1, info.height, info.width, 1
+                )
+                t_inf = perf_counter()
+                self.runtime.run_into(y_in, y_out)
+                inf_ms = (perf_counter() - t_inf) * 1000
             extract_ms, stitch_ms = 0.0, 0.0
         else:
             assert self._padded_y is not None
@@ -441,10 +467,20 @@ class FastRGBVideoEnhancer:
         self._ring = [bytearray(self.out_bytes) for _ in range(ring_size)] if ring_size else None
         self._ring_idx = 0
 
+        self._pad_full = plan.full_frame and (
+            plan.tile_height != info.height or plan.tile_width != info.width
+        )
         if not plan.full_frame:
             pad_h = info.height + (-info.height % plan.core_height) + 2 * plan.halo
             pad_w = info.width + (-info.width % plan.core_width) + 2 * plan.halo
             self._padded = np.empty((pad_h, pad_w, 3), dtype=np.uint8)
+            self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 3), dtype=np.uint8)
+            self._tile_out = np.empty(
+                (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 3),
+                dtype=self.out_np_dtype,
+            )
+        elif self._pad_full:
+            self._padded = None
             self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 3), dtype=np.uint8)
             self._tile_out = np.empty(
                 (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 3),
@@ -471,11 +507,26 @@ class FastRGBVideoEnhancer:
         )
 
         if self.plan.full_frame:
-            rgb_in = np.frombuffer(raw, np.uint8).reshape(1, info.height, info.width, 3)
-            pre_ms = (perf_counter() - started) * 1000
-            t_inf = perf_counter()
-            self.runtime.run_into(rgb_in, rgb_out)
-            inf_ms = (perf_counter() - t_inf) * 1000
+            if self._pad_full:
+                assert self._tile_in is not None and self._tile_out is not None
+                src_rgb = np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3)
+                buf = self._tile_in[0]
+                buf[: info.height, : info.width] = src_rgb
+                if self.plan.tile_width > info.width:
+                    buf[: info.height, info.width :] = src_rgb[:, -1:, :]
+                if self.plan.tile_height > info.height:
+                    buf[info.height :, :] = buf[info.height - 1 : info.height, :, :]
+                pre_ms = (perf_counter() - started) * 1000
+                t_inf = perf_counter()
+                self.runtime.run_into(self._tile_in, self._tile_out)
+                inf_ms = (perf_counter() - t_inf) * 1000
+                rgb_out[0] = self._tile_out[0, : self.out_height, : self.out_width]
+            else:
+                rgb_in = np.frombuffer(raw, np.uint8).reshape(1, info.height, info.width, 3)
+                pre_ms = (perf_counter() - started) * 1000
+                t_inf = perf_counter()
+                self.runtime.run_into(rgb_in, rgb_out)
+                inf_ms = (perf_counter() - t_inf) * 1000
             extract_ms, stitch_ms = 0.0, 0.0
         else:
             assert self._padded is not None

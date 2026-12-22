@@ -282,11 +282,18 @@ def process_video(
         hdr_to_sdr=settings.hdr_to_sdr,
     )
     if settings.denoise_strength is not None:
-        if settings.model != "realesr-general-x4v3":
-            raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
-        from .acquire_models import acquire_blended_general
+        if settings.model == "realesr-general-x4v3":
+            from .acquire_models import acquire_blended_general
 
-        model_file = acquire_blended_general(model_directory(), settings.denoise_strength)
+            model_file = acquire_blended_general(model_directory(), settings.denoise_strength)
+        elif settings.model == "realesrgan-x4plus":
+            from .acquire_models import acquire_blended_rrdb
+
+            model_file = acquire_blended_rrdb(model_directory(), settings.denoise_strength)
+        else:
+            raise SRException(
+                "--denoise-strength is supported with realesr-general-x4v3 or realesrgan-x4plus."
+            )
     else:
         model_file = resolve_model(settings.model)
     preview_manifest = validate_model(model_file)

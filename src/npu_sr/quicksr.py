@@ -338,6 +338,7 @@ def export_quicksr_rgb_qat_int8(
         w_arr: np.ndarray,
         b_arr: np.ndarray,
         enc_list: list[dict],
+        pads: list[int] | None = None,
     ) -> None:
         w_scales = np.array([float(e["scale"]) for e in enc_list], dtype=np.float32)
         w_zps = np.zeros(len(enc_list), dtype=np.int8)
@@ -371,10 +372,9 @@ def export_quicksr_rgb_qat_int8(
                 axis=0,
             )
         )
+        conv_kwargs = {"pads": pads} if pads is not None else {}
         nodes.append(
-            helper.make_node(
-                "Conv", [inp, f"{w_key}_dq", f"{b_key}_dq"], [out_name], pads=[1, 1, 1, 1]
-            )
+            helper.make_node("Conv", [inp, f"{w_key}_dq", f"{b_key}_dq"], [out_name], **conv_kwargs)
         )
 
     previous = "in_dq"
@@ -383,7 +383,9 @@ def export_quicksr_rgb_qat_int8(
     )
     for idx in cnn_layers:
         wk, bk = f"cnn.{idx}.weight", f"cnn.{idx}.bias"
-        _add_q_conv(previous, wk, bk, f"conv_{idx}", weights[wk], weights[bk], encodings[wk])
+        _add_q_conv(
+            previous, wk, bk, f"conv_{idx}", weights[wk], weights[bk], encodings[wk], [1, 1, 1, 1]
+        )
         nodes.append(helper.make_node("Clip", [f"conv_{idx}", "minimum", "maximum"], [f"cl_{idx}"]))
         nodes.append(
             helper.make_node("QuantizeLinear", [f"cl_{idx}", "act_scale", "act_zp"], [f"q_{idx}"])
@@ -396,8 +398,63 @@ def export_quicksr_rgb_qat_int8(
     lw = crd_to_dcr(np.asarray(weights["conv_last.weight"], np.float32), 3, spec.scale)
     lb = crd_to_dcr(np.asarray(weights["conv_last.bias"], np.float32), 3, spec.scale)
     enc_last = crd_to_dcr(np.array(encodings["conv_last.weight"], dtype=object), 3, spec.scale)
-    _add_q_conv(previous, "conv_last.weight", "conv_last.bias", "conv_last", lw, lb, list(enc_last))
-    nodes.append(helper.make_node("Clip", ["conv_last", "minimum", "maximum"], ["out_clip"]))
+    _add_q_conv(
+        previous,
+        "conv_last.weight",
+        "conv_last.bias",
+        "conv_last",
+        lw,
+        lb,
+        list(enc_last),
+        [1, 1, 1, 1],
+    )
+    if "anchor.net.weight" in weights:
+        aw = crd_to_dcr(np.asarray(weights["anchor.net.weight"], np.float32), 3, spec.scale)
+        ab = crd_to_dcr(np.asarray(weights["anchor.net.bias"], np.float32), 3, spec.scale)
+        enc_anchor = crd_to_dcr(
+            np.array(encodings["anchor.net.weight"], dtype=object), 3, spec.scale
+        )
+        _add_q_conv(
+            "in_dq",
+            "anchor.net.weight",
+            "anchor.net.bias",
+            "anchor",
+            aw,
+            ab,
+            list(enc_anchor),
+            None,
+        )
+        # Calibrated uint8 QDQ envelopes around the Large residual Add so QNN HTP fuses
+        # conv_last + anchor + Add into pure W8A8 with <0.06 dB residual rounding loss.
+        res_scale = np.array(0.70 / 255.0, np.float32)  # [-0.35, +0.35] residual range
+        res_zp = np.array(128, np.uint8)
+        anc_scale = np.array(1.04 / 255.0, np.float32)  # [-0.02, +1.02] anchor range
+        anc_zp = np.array(5, np.uint8)
+        initializers.extend(
+            [
+                numpy_helper.from_array(res_scale, "res_scale"),
+                numpy_helper.from_array(res_zp, "res_zp"),
+                numpy_helper.from_array(anc_scale, "anc_scale"),
+                numpy_helper.from_array(anc_zp, "anc_zp"),
+            ]
+        )
+        nodes.append(
+            helper.make_node("QuantizeLinear", ["conv_last", "res_scale", "res_zp"], ["cl_q"])
+        )
+        nodes.append(
+            helper.make_node("DequantizeLinear", ["cl_q", "res_scale", "res_zp"], ["cl_dq"])
+        )
+        nodes.append(
+            helper.make_node("QuantizeLinear", ["anchor", "anc_scale", "anc_zp"], ["an_q"])
+        )
+        nodes.append(
+            helper.make_node("DequantizeLinear", ["an_q", "anc_scale", "anc_zp"], ["an_dq"])
+        )
+        nodes.append(helper.make_node("Add", ["an_dq", "cl_dq"], ["pre_clip"]))
+        clip_in = "pre_clip"
+    else:
+        clip_in = "conv_last"
+    nodes.append(helper.make_node("Clip", [clip_in, "minimum", "maximum"], ["out_clip"]))
     nodes.append(helper.make_node("QuantizeLinear", ["out_clip", "act_scale", "act_zp"], ["out_q"]))
     nodes.append(helper.make_node("DequantizeLinear", ["out_q", "act_scale", "act_zp"], ["out_dq"]))
     nodes.append(

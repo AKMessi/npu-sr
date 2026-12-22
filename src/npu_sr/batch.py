@@ -122,11 +122,18 @@ def process_batch(
     image_model_path: Path | None = None
     if any(kind == "image" for _, _, kind in items):
         if denoise_strength is not None:
-            if image_model != "realesr-general-x4v3":
-                raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
-            from .acquire_models import acquire_blended_general
+            if image_model == "realesr-general-x4v3":
+                from .acquire_models import acquire_blended_general
 
-            image_model_path = acquire_blended_general(model_directory(), denoise_strength)
+                image_model_path = acquire_blended_general(model_directory(), denoise_strength)
+            elif image_model == "realesrgan-x4plus":
+                from .acquire_models import acquire_blended_rrdb
+
+                image_model_path = acquire_blended_rrdb(model_directory(), denoise_strength)
+            else:
+                raise SRException(
+                    "--denoise-strength requires realesr-general-x4v3 or realesrgan-x4plus."
+                )
         else:
             image_model_path = resolve_model(image_model or "quicksrnet-small-rgb-x2")
 

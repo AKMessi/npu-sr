@@ -68,25 +68,69 @@ their model licenses apply independently of this repository's MIT code license.
   exact 3-channel RGB graphs (including the Large anchor residual skip) with
   equivalent CRD-to-DCR `DepthToSpace` channel permutation for Hexagon HTP.
 - AIMET QAT INT8 variants (`quicksrnet-small-rgb-x2-int8`,
-  `quicksrnet-medium-rgb-x2-int8`): reconstruct QDQ W8A8 ONNX graphs from the
+  `quicksrnet-medium-rgb-x2-int8`, `quicksrnet-large-rgb-x2-int8`,
+  `quicksrnet-large-rgb-x4-int8`): reconstruct QDQ W8A8 ONNX graphs from the
   official QAT weights, per-channel `.encodings`, and QuickSRNet's analytical
-  `[0, 1]` `Hardtanh` activation range (`uint8`, scale `1/255`, zero-point `0`).
+  `[0, 1]` `Hardtanh` activation range (`uint8`, scale `1/255`, zero-point `0`),
+  plus calibrated `uint8` residual/anchor QDQ envelopes around the Large anchor
+  residual `Add`.
 - No retraining. Checkpoints, exported weights and optimizer metadata are not shipped.
   Acquisition verifies SHA256 before an allowlisted, inert checkpoint reader runs.
 
-## Real-ESRGAN Compact v3 (`SRVGGNetCompact`) checkpoints
+## Real-ESRGAN Compact & RRDBNet checkpoints
 
 - Author/upstream: Xintao Wang et al., [xinntao/Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN),
-  release `v0.2.5.0`.
-- Works: `realesr-animevideov3.pth` (16-conv 4x anime/video restoration),
-  `realesr-general-x4v3.pth` (32-conv 4x general blind restoration), and
-  `realesr-general-wdn-x4v3.pth` (optional DNI denoise interpolation partner).
+  releases `v0.1.0`, `v0.1.1`, `v0.2.1`, `v0.2.2.4`, `v0.2.3.0`, and `v0.2.5.0`.
+- Works:
+  - `SRVGGNetCompact`: `RealESRGANv2-animevideo-xsx2.pth` (16-conv 2x anime),
+    `realesr-animevideov3.pth` (16-conv 4x anime/video restoration),
+    `realesr-general-x4v3.pth` (32-conv 4x general blind restoration), and
+    `realesr-general-wdn-x4v3.pth` (optional DNI denoise interpolation partner).
+  - `RRDBNet`: `RealESRGAN_x4plus_anime_6B.pth` (6-block 4x anime),
+    `RealESRGAN_x2plus.pth` (23-block 2x half-res blind restoration),
+    `RealESRNet_x4plus.pth` (23-block 4x PSNR-oriented), and
+    `RealESRGAN_x4plus.pth` (23-block 4x blind GAN restoration, supporting
+    optional linear DNI blending with `RealESRNet_x4plus` via `--denoise-strength`).
 - License: [BSD 3-Clause](licenses/REAL-ESRGAN-BSD-3-CLAUSE.txt).
 - Exact URLs and pinned SHA256 digests are in `src/npu_sr/acquire_models.py`.
 - Changes: static NCHW ONNX export via allowlisted pure-NumPy checkpoint reader,
-  equivalent CRD-to-DCR `DepthToSpace` channel permutation, and optional linear
-  DNI weight interpolation (`--denoise-strength`). No retraining; weights are
-  never distributed in this repository.
+  equivalent CRD-to-DCR `DepthToSpace`/`SpaceToDepth` channel permutations,
+  QNN-native `PRelu(0.2)` in place of `LeakyReLU(0.2)`, residual scale folding,
+  and optional linear DNI weight interpolation (`--denoise-strength`). No
+  retraining; weights are never distributed in this repository.
+
+## SOTA NPU super-resolution models (SPAN, EDSR-Base, SAFMN-L, RealPLKSR-LN)
+
+- **SPAN (`span-ch52-x2`, `span-ch52-x4`):** Cheng Wan, Hongyuan Yu et al.,
+  [hongyuanyu/SPAN](https://github.com/hongyuanyu/SPAN) (CVPRW 2024 NTIRE ESR
+  1st Place), mirrored as safetensors on
+  [OpenModelDB/model-hub](https://github.com/OpenModelDB/model-hub/releases/tag/span).
+  License: Apache License 2.0. Changes: exact float64 `Conv3XC` 3-layer
+  reparameterization into single 3x3 convolutions and DCR `DepthToSpace`
+  permutation.
+- **2xNomosUni_span_multijpg_ldl (`span-nomos-x2`):** Philip Hofmann,
+  [Phips/2xNomosUni_span_multijpg_ldl](https://huggingface.co/Phips/2xNomosUni_span_multijpg_ldl).
+  License: Creative Commons Attribution 4.0 (CC BY 4.0). Changes: exact float64
+  `Conv3XC` reparameterization and static ONNX export for QNN HTP.
+- **EDSR-Base (`edsr-base-x2`, `edsr-base-x4`):** Bee Lim et al. / Eugene Siow,
+  [eugenesiow/edsr-base](https://huggingface.co/eugenesiow/edsr-base)
+  (`super-image`). License: Apache License 2.0. Changes: allowlisted pure-NumPy
+  checkpoint reader and static ONNX export with DCR `DepthToSpace`.
+- **SAFMN-L (`safmn-l-x2`, `safmn-l-x4`):** Long Sun et al.,
+  [sunny2109/SAFMN](https://github.com/sunny2109/SAFMN) /
+  [Meloo/SAFMN](https://huggingface.co/Meloo/SAFMN) (ICCV 2023).
+  License: Apache License 2.0. Changes: static opset-17 ONNX export with
+  `LayerNormalization`, multi-scale `MaxPool`/`Resize`, and DCR `DepthToSpace`.
+- **RealPLKSR-LayerNorm (`realplksr-ln-x2`, `realplksr-ln-x4`):** Dongheon Lee
+  et al. ([dslisleedh/PLKSR](https://github.com/dslisleedh/PLKSR), CVPR 2024) /
+  Acly ([Acly/PLKSR](https://huggingface.co/Acly/PLKSR)).
+  License: MIT. Changes: static opset-17 ONNX export with FP16-safe
+  `LayerNormalization`, 17x17 partial large-kernel convolutions, `Softplus`+`Tanh`
+  Mish activation, and DCR `DepthToSpace`.
+
+All upstream checkpoints are downloaded on demand and verified against pinned
+SHA256 digests in `src/npu_sr/acquire_models.py`; no weights are committed to
+this repository.
 
 ## Expanded video corpus
 

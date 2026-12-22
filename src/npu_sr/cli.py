@@ -78,7 +78,7 @@ def parser() -> argparse.ArgumentParser:
     upscale.add_argument(
         "--denoise-strength",
         type=float,
-        help="Real-ESRGAN General DNI denoise blend (0.0-1.0, for realesr-general-x4v3)",
+        help="Real-ESRGAN DNI denoise blend 0.0-1.0 (realesr-general-x4v3 or realesrgan-x4plus)",
     )
     bench.add_argument("--runs", type=positive, default=30)
     bench.add_argument("--warmups", type=positive, default=5)
@@ -184,7 +184,7 @@ def parser() -> argparse.ArgumentParser:
     video.add_argument(
         "--denoise-strength",
         type=float,
-        help="Real-ESRGAN General DNI denoise blend (0.0-1.0, for realesr-general-x4v3)",
+        help="Real-ESRGAN DNI denoise blend 0.0-1.0 (realesr-general-x4v3 or realesrgan-x4plus)",
     )
     video.add_argument(
         "--resume",
@@ -372,11 +372,18 @@ def _upscale(args: argparse.Namespace) -> int:
     started = perf_counter()
     denoise_strength = getattr(args, "denoise_strength", None)
     if denoise_strength is not None:
-        if args.model != "realesr-general-x4v3":
-            raise SRException("--denoise-strength is supported only with realesr-general-x4v3.")
-        from .acquire_models import acquire_blended_general
+        if args.model == "realesr-general-x4v3":
+            from .acquire_models import acquire_blended_general
 
-        model = acquire_blended_general(model_directory(), denoise_strength)
+            model = acquire_blended_general(model_directory(), denoise_strength)
+        elif args.model == "realesrgan-x4plus":
+            from .acquire_models import acquire_blended_rrdb
+
+            model = acquire_blended_rrdb(model_directory(), denoise_strength)
+        else:
+            raise SRException(
+                "--denoise-strength is supported with realesr-general-x4v3 or realesrgan-x4plus."
+            )
     else:
         model = resolve_model(args.model, args.command)
     _protect_report(args.output, [args.input, model, model.with_suffix(".json")])

@@ -351,6 +351,24 @@ def _run_nhwc_u8_tiles(
     out_channels = runtime.spec.out_channels
     out_hwc = np.empty((height * scale, width * scale, out_channels), dtype=np.uint8)
     if plan.full_frame:
+        if plan.tile_height != height or plan.tile_width != width:
+            padded_in = np.pad(
+                src_hwc,
+                ((0, plan.tile_height - height), (0, plan.tile_width - width), (0, 0)),
+                mode="edge",
+            )
+            in_view = np.ascontiguousarray(padded_in)[None]
+            pad_out = np.empty(
+                (1, plan.tile_height * scale, plan.tile_width * scale, out_channels),
+                dtype=np.uint8,
+            )
+            t0 = perf_counter()
+            runtime.run_into(in_view, pad_out)
+            timings["tile_extraction_ms"] = 0.0
+            timings["inference_ms"] = (perf_counter() - t0) * 1000
+            timings["stitching_ms"] = 0.0
+            out_hwc[:] = pad_out[0, : height * scale, : width * scale]
+            return out_hwc
         in_view = np.ascontiguousarray(src_hwc).reshape(1, height, width, channels)
         out_view = out_hwc.reshape(1, height * scale, width * scale, out_channels)
         t0 = perf_counter()
