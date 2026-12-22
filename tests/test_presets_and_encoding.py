@@ -13,7 +13,7 @@ from npu_sr.video import PRESETS, settings_for_preset
 
 def test_cli_presets_match_video_presets_and_all_models_exist():
     assert set(VIDEO_PRESETS) == set(PRESETS)
-    assert len(VIDEO_PRESETS) == len(PRESETS) == 20
+    assert len(VIDEO_PRESETS) == len(PRESETS) == 26
     for name, cfg in PRESETS.items():
         model = cfg["model"]
         assert model in MODELS, f"Preset {name} references unknown model {model}"

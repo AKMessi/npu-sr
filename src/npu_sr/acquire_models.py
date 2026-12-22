@@ -24,10 +24,12 @@ from .realesrgan import (
     export_rrdb,
     export_srvgg,
     read_rrdb,
+    read_rrdb_safetensors,
     read_srvgg,
 )
 from .sota_models import (
     export_edsr,
+    export_realplksr_gn,
     export_realplksr_ln,
     export_safmn,
     export_span,
@@ -178,6 +180,45 @@ SOURCES = {
     "RRDBNet-x4plus": (
         f"{REALESRGAN_RELEASES}/v0.1.0/RealESRGAN_x4plus.pth",
         "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+    ),
+    "SPAN-clear-reality-x4": (
+        "https://huggingface.co/Kim2091/ClearRealityV1/resolve/main/4x-ClearRealityV1.safetensors",
+        "83a9c8e279e3d07548e2b0d736dc2c73c1736a07072a748ed4fafbba99b44693",
+    ),
+    "SPAN-clear-reality-soft-x4": (
+        "https://huggingface.co/Kim2091/ClearRealityV1/resolve/main"
+        "/4x-ClearRealityV1_Soft.safetensors",
+        "e5c1fff3a5ed01f0661f562abe1df43f41dbbf02b98ccacb98d6f31169f898c0",
+    ),
+    "SPAN-nomos-multijpg-x4": (
+        "https://huggingface.co/Phips/4xNomosUni_span_multijpg/resolve/main"
+        "/4xNomosUni_span_multijpg.safetensors",
+        "3bedff643a1ba51b12e0174ebca62649a930ae3e7b0868be9706d8659d4d32a2",
+    ),
+    "RRDBNet-nomos-multijpg-x2": (
+        "https://huggingface.co/Phips/2xNomosUni_esrgan_multijpg/resolve/main"
+        "/2xNomosUni_esrgan_multijpg.safetensors",
+        "d71c55cc1c70fbb7ac42a25e37bcb99a46672de0bc750924bea81e57c163b5ab",
+    ),
+    "RRDBNet-nomos2-otf-x4": (
+        "https://huggingface.co/Phips/4xNomos2_otf_esrgan/resolve/main"
+        "/4xNomos2_otf_esrgan.safetensors",
+        "12db878907ed3a52ee97de552dfc0ce7ffd38559ca9760a7803cb2d06a737055",
+    ),
+    "RealPLKSR-GN-nomos-webphoto-x4": (
+        "https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR/resolve/main"
+        "/4xNomosWebPhoto_RealPLKSR.safetensors",
+        "9be0228f98156a100d6636d99b373ed2785b999723f9adc4cca504329ab157f2",
+    ),
+    "RealPLKSR-GN-denoise-x1": (
+        "https://huggingface.co/Phips/1xDeNoise_realplksr_otf/resolve/main"
+        "/1xDeNoise_realplksr_otf.safetensors",
+        "0a3e22bdcb70dd790fce66f45df8d07e774e269b17c92a2835162b150d4a365c",
+    ),
+    "RealPLKSR-GN-deh264-x1": (
+        "https://huggingface.co/Phips/1xDeH264_realplksr/resolve/main"
+        "/1xDeH264_realplksr.safetensors",
+        "91f054af6308e37b81c261ecf775a58be5fa1d37a816709db5d0fea6fceb24b8",
     ),
 }
 
@@ -393,7 +434,10 @@ def acquire_model(identifier: str, directory: Path) -> Path:
         export_srvgg(weights, spec, path, num_conv=num_conv)
     elif spec.architecture.startswith("RRDBNet-"):
         num_block = 6 if "6B" in spec.architecture else 23
-        weights = read_rrdb(data, num_block, spec.scale)
+        if upstream.suffix == ".safetensors":
+            weights = read_rrdb_safetensors(data, num_block, spec.scale)
+        else:
+            weights = read_rrdb(data, num_block, spec.scale)
         export_rrdb(weights, spec, path, num_block=num_block)
     elif spec.architecture.startswith("SPAN-"):
         weights = read_safetensors(data)
@@ -404,6 +448,9 @@ def acquire_model(identifier: str, directory: Path) -> Path:
     elif spec.architecture.startswith("SAFMN-"):
         weights = read_torch_checkpoint(data, prefer_keys=("params_ema", "params"))
         export_safmn(weights, spec, path)
+    elif spec.architecture.startswith("RealPLKSR-GN-"):
+        weights = read_safetensors(data)
+        export_realplksr_gn(weights, spec, path)
     elif spec.architecture.startswith("RealPLKSR-"):
         weights = read_safetensors(data)
         export_realplksr_ln(weights, spec, path)

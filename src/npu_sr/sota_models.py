@@ -707,3 +707,162 @@ def export_realplksr_ln(weights: dict[str, np.ndarray], spec: ModelSpec, path: P
     )
     onnx.checker.check_model(model)
     onnx.save(model, path)
+
+
+def export_realplksr_gn(
+    weights: dict[str, np.ndarray], spec: ModelSpec, path: Path, *, num_groups: int = 4
+) -> None:
+    """Export neosr RealPLKSR with QNN-native spatially agnostic GroupNorm decomposition.
+
+    Decomposes GroupNorm(G, C) via Split(G) + per-group ReduceMean/Sub/Mul/Sqrt/Div + Concat
+    with zero Reshape ops so fast_graph NHWC specialization works at any resolution. Supports
+    1x restoration (DeNoise/DeH264) as well as 2x/4x super-resolution.
+    """
+    if "feats.0.weight" not in weights:
+        raise ValueError("RealPLKSR-GN checkpoint missing feats.0.weight")
+    dim = weights["feats.0.weight"].shape[0]
+    if dim % num_groups != 0:
+        raise ValueError(f"RealPLKSR-GN channels ({dim}) not divisible by {num_groups} groups")
+    n_blocks = sum(1 for k in weights if k.endswith(".lk.conv.weight"))
+    if n_blocks <= 0 or "feats.1.lk.conv.weight" not in weights:
+        raise ValueError("RealPLKSR-GN checkpoint missing partial large-kernel blocks")
+    pdim = weights["feats.1.lk.conv.weight"].shape[0]
+    ks = weights["feats.1.lk.conv.weight"].shape[2]
+    lk_pad = ks // 2
+    last_idx = max(int(k.split(".")[1]) for k in weights if k.startswith("feats."))
+    if weights[f"feats.{last_idx}.weight"].shape[0] != 3 * spec.scale * spec.scale:
+        raise ValueError("RealPLKSR-GN output conv channels do not match scale")
+
+    g_ch = dim // num_groups
+    inits = [
+        numpy_helper.from_array(np.array(0.0, np.float32), "minimum"),
+        numpy_helper.from_array(np.array(1.0, np.float32), "maximum"),
+        numpy_helper.from_array(np.array([pdim, dim - pdim], np.int64), "plk_split"),
+        numpy_helper.from_array(np.array([g_ch] * num_groups, np.int64), "gn_split"),
+        numpy_helper.from_array(np.array([1, 2, 3], np.int64), "gn_axes"),
+        numpy_helper.from_array(np.array(1e-5, np.float32), "gn_eps"),
+    ]
+    if spec.scale > 1:
+        inits.extend(
+            [
+                numpy_helper.from_array(np.array([], np.float32), "roi"),
+                numpy_helper.from_array(
+                    np.array([1.0, 1.0, float(spec.scale), float(spec.scale)], np.float32),
+                    "sc_near",
+                ),
+            ]
+        )
+    nodes = []
+
+    def _add_conv(inp: str, wk: str, bk: str, out_name: str, pad: int = 0) -> None:
+        inits.append(numpy_helper.from_array(weights[wk].astype(np.float32), wk))
+        inits.append(numpy_helper.from_array(weights[bk].astype(np.float32), bk))
+        kw = {"pads": [pad, pad, pad, pad]} if pad > 0 else {}
+        nodes.append(helper.make_node("Conv", [inp, wk, bk], [out_name], **kw))
+
+    def _add_gn(inp: str, wk: str, bk: str, out_name: str) -> None:
+        inits.append(
+            numpy_helper.from_array(weights[wk].astype(np.float32).reshape(1, dim, 1, 1), wk)
+        )
+        inits.append(
+            numpy_helper.from_array(weights[bk].astype(np.float32).reshape(1, dim, 1, 1), bk)
+        )
+        gs = [f"{out_name}_g{g}" for g in range(num_groups)]
+        nodes.append(helper.make_node("Split", [inp, "gn_split"], gs, axis=1))
+        normed = []
+        for gn in gs:
+            nodes.append(helper.make_node("ReduceMean", [gn, "gn_axes"], [f"{gn}_m"], keepdims=1))
+            nodes.append(helper.make_node("Sub", [gn, f"{gn}_m"], [f"{gn}_d"]))
+            nodes.append(helper.make_node("Mul", [f"{gn}_d", f"{gn}_d"], [f"{gn}_sq"]))
+            nodes.append(
+                helper.make_node("ReduceMean", [f"{gn}_sq", "gn_axes"], [f"{gn}_v"], keepdims=1)
+            )
+            nodes.append(helper.make_node("Add", [f"{gn}_v", "gn_eps"], [f"{gn}_ve"]))
+            nodes.append(helper.make_node("Sqrt", [f"{gn}_ve"], [f"{gn}_st"]))
+            nodes.append(helper.make_node("Div", [f"{gn}_d", f"{gn}_st"], [f"{gn}_n"]))
+            normed.append(f"{gn}_n")
+        nodes.append(helper.make_node("Concat", normed, [f"{out_name}_cat"], axis=1))
+        nodes.append(helper.make_node("Mul", [f"{out_name}_cat", wk], [f"{out_name}_mul"]))
+        nodes.append(helper.make_node("Add", [f"{out_name}_mul", bk], [out_name]))
+
+    def _add_mish(inp: str, out_name: str) -> None:
+        nodes.append(helper.make_node("Softplus", [inp], [f"{out_name}_sp"]))
+        nodes.append(helper.make_node("Tanh", [f"{out_name}_sp"], [f"{out_name}_th"]))
+        nodes.append(helper.make_node("Mul", [inp, f"{out_name}_th"], [out_name]))
+
+    _add_conv("input", "feats.0.weight", "feats.0.bias", "f0", pad=1)
+    cur = "f0"
+    for i in range(1, n_blocks + 1):
+        p = f"feats.{i}"
+        _add_conv(
+            cur,
+            f"{p}.channel_mixer.0.weight",
+            f"{p}.channel_mixer.0.bias",
+            f"b{i}_cm0",
+            pad=1,
+        )
+        _add_mish(f"b{i}_cm0", f"b{i}_mish")
+        _add_conv(
+            f"b{i}_mish",
+            f"{p}.channel_mixer.2.weight",
+            f"{p}.channel_mixer.2.bias",
+            f"b{i}_cm2",
+            pad=1,
+        )
+        nodes.append(
+            helper.make_node("Split", [f"b{i}_cm2", "plk_split"], [f"b{i}_p1", f"b{i}_p2"], axis=1)
+        )
+        _add_conv(f"b{i}_p1", f"{p}.lk.conv.weight", f"{p}.lk.conv.bias", f"b{i}_lk", pad=lk_pad)
+        nodes.append(helper.make_node("Concat", [f"b{i}_lk", f"b{i}_p2"], [f"b{i}_cat"], axis=1))
+        _add_conv(f"b{i}_cat", f"{p}.attn.f.0.weight", f"{p}.attn.f.0.bias", f"b{i}_ea_c", pad=1)
+        nodes.append(helper.make_node("Sigmoid", [f"b{i}_ea_c"], [f"b{i}_ea_s"]))
+        nodes.append(helper.make_node("Mul", [f"b{i}_cat", f"b{i}_ea_s"], [f"b{i}_ea"]))
+        _add_conv(f"b{i}_ea", f"{p}.refine.weight", f"{p}.refine.bias", f"b{i}_ref", pad=0)
+        _add_gn(f"b{i}_ref", f"{p}.norm.weight", f"{p}.norm.bias", f"b{i}_gn")
+        nodes.append(helper.make_node("Add", [f"b{i}_gn", cur], [f"b{i}_out"]))
+        cur = f"b{i}_out"
+
+    if spec.scale > 1:
+        lw = crd_to_dcr(weights[f"feats.{last_idx}.weight"], 3, spec.scale)
+        lb = crd_to_dcr(weights[f"feats.{last_idx}.bias"], 3, spec.scale)
+        inits.append(numpy_helper.from_array(lw.astype(np.float32), "last.weight"))
+        inits.append(numpy_helper.from_array(lb.astype(np.float32), "last.bias"))
+        nodes.append(
+            helper.make_node(
+                "Conv", [cur, "last.weight", "last.bias"], ["last_c"], pads=[1, 1, 1, 1]
+            )
+        )
+        nodes.append(
+            helper.make_node(
+                "DepthToSpace", ["last_c"], ["up_res"], blocksize=spec.scale, mode="DCR"
+            )
+        )
+        nodes.append(
+            helper.make_node("Resize", ["input", "roi", "sc_near"], ["base"], mode="nearest")
+        )
+        nodes.append(helper.make_node("Add", ["up_res", "base"], ["out_raw"]))
+    else:
+        _add_conv(cur, f"feats.{last_idx}.weight", f"feats.{last_idx}.bias", "last_c", pad=1)
+        nodes.append(helper.make_node("Add", ["last_c", "input"], ["out_raw"]))
+    nodes.append(helper.make_node("Clip", ["out_raw", "minimum", "maximum"], ["output"]))
+    graph = helper.make_graph(
+        nodes,
+        spec.identifier,
+        [helper.make_tensor_value_info("input", TensorProto.FLOAT, spec.input_shape)],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, spec.output_shape)],
+        inits,
+    )
+    model = helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", max(18, spec.opset))], producer_name="npu-sr"
+    )
+    model.ir_version = 9
+    helper.set_model_props(
+        model,
+        {
+            "license": spec.license,
+            "version": spec.version,
+            "adaptation": "RealPLKSR-GN 17x17 PLK + QNN-native GroupNorm decomposition",
+        },
+    )
+    onnx.checker.check_model(model)
+    onnx.save(model, path)

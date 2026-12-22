@@ -235,6 +235,49 @@ def expected_rrdb_shapes(
     return shapes
 
 
+def remap_old_esrgan_keys(weights: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """Map legacy ESRGAN safetensors keys (model.0 / model.1.sub.N.RDBk) to RRDBNet keys."""
+    if "conv_first.weight" in weights:
+        return weights
+    import re
+
+    mapped: dict[str, np.ndarray] = {}
+    simple = {
+        "model.0": "conv_first",
+        "model.1.sub.23": "conv_body",
+        "model.3": "conv_up1",
+        "model.6": "conv_up2",
+        "model.8": "conv_hr",
+        "model.10": "conv_last",
+    }
+    for key, val in weights.items():
+        match = re.fullmatch(r"model\.1\.sub\.(\d+)\.RDB(\d+)\.conv(\d+)\.0\.(weight|bias)", key)
+        if match:
+            bi, rdb, ci, kind = match.groups()
+            mapped[f"body.{bi}.rdb{rdb}.conv{ci}.{kind}"] = val
+            continue
+        matched = False
+        for prefix, dst in simple.items():
+            if key.startswith(prefix + "."):
+                mapped[dst + key[len(prefix) :]] = val
+                matched = True
+                break
+        if not matched:
+            raise ValueError(f"Unexpected legacy ESRGAN weight key: {key}")
+    return mapped
+
+
+def read_rrdb_safetensors(data: bytes, num_block: int, scale: int = 4) -> dict[str, np.ndarray]:
+    """Read a hash-verified safetensors RRDBNet checkpoint (modern or legacy ESRGAN layout)."""
+    from .sota_models import read_safetensors
+
+    tensors = remap_old_esrgan_keys(read_safetensors(data))
+    shapes = expected_rrdb_shapes(num_block, scale)
+    if set(tensors) != set(shapes) or any(tensors[k].shape != v for k, v in shapes.items()):
+        raise ValueError("Safetensors checkpoint keys/shapes do not match RRDBNet")
+    return tensors
+
+
 def read_rrdb(data: bytes, num_block: int, scale: int = 4) -> dict[str, np.ndarray]:
     """Read a hash-verified Real-ESRGAN RRDBNet checkpoint safely without PyTorch."""
     from .sota_models import read_torch_checkpoint

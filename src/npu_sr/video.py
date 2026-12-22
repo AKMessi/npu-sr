@@ -258,6 +258,46 @@ PRESETS = {
         "codec": "av1",
         "bitrate": "auto",
     },
+    "restore-fast": {
+        "model": "clear-reality-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "burst",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "restore-soft": {
+        "model": "clear-reality-soft-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "restore-filmic": {
+        "model": "nomos2-esrgan-x4",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "denoise-pro": {
+        "model": "denoise-plksr-x1",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
+    "deh264": {
+        "model": "deh264-plksr-x1",
+        "frame_format": "rgb24",
+        "npu_performance": "sustained_high_performance",
+        "pipeline_depth": 2,
+        "codec": "av1",
+        "bitrate": "auto",
+    },
 }
 
 

@@ -33,6 +33,11 @@ VIDEO_PRESETS = (
     "anime-pro",
     "restore-pro",
     "restore-cinema",
+    "restore-fast",
+    "restore-soft",
+    "restore-filmic",
+    "denoise-pro",
+    "deh264",
 )
 
 
@@ -75,7 +80,9 @@ def parser() -> argparse.ArgumentParser:
     setup.add_argument("--json", type=Path)
     setup.add_argument("--verbose", action="store_true")
     upscale = commands.add_parser("upscale", help="Upscale an image (2x or 4x)")
-    denoise = commands.add_parser("denoise", help="Clean luminance Gaussian noise (sigma 25/255)")
+    denoise = commands.add_parser(
+        "denoise", help="Denoise or deblock an image (1x neural restoration)"
+    )
     models = commands.add_parser("models", help="List, inspect or download a model")
     models.add_argument("action", choices=["list", "info", "download"])
     models.add_argument("identifier", nargs="?")

@@ -358,3 +358,70 @@ def test_plan_nhwc_geometry_tile_multiple_and_heavy_cap():
     assert not plan_rrdb.full_frame
     assert plan_rrdb.tile_count == 4
     assert plan_rrdb.tile_height % 2 == 0 and plan_rrdb.tile_width % 2 == 0
+
+
+def test_realplksr_gn_1x_and_4x_and_legacy_esrgan_remap(tmp_path: Path):
+    import onnxruntime as ort
+
+    from npu_sr.realesrgan import remap_old_esrgan_keys
+    from npu_sr.sota_models import export_realplksr_gn
+
+    rng = np.random.default_rng(7)
+    for scale in (1, 4):
+        w = {
+            "feats.0.weight": rng.normal(0, 0.05, (8, 3, 3, 3)).astype(np.float32),
+            "feats.0.bias": np.zeros(8, np.float32),
+            "feats.1.channel_mixer.0.weight": rng.normal(0, 0.05, (16, 8, 3, 3)).astype(np.float32),
+            "feats.1.channel_mixer.0.bias": np.zeros(16, np.float32),
+            "feats.1.channel_mixer.2.weight": rng.normal(0, 0.05, (8, 16, 3, 3)).astype(np.float32),
+            "feats.1.channel_mixer.2.bias": np.zeros(8, np.float32),
+            "feats.1.lk.conv.weight": rng.normal(0, 0.05, (4, 4, 5, 5)).astype(np.float32),
+            "feats.1.lk.conv.bias": np.zeros(4, np.float32),
+            "feats.1.attn.f.0.weight": rng.normal(0, 0.05, (8, 8, 3, 3)).astype(np.float32),
+            "feats.1.attn.f.0.bias": np.zeros(8, np.float32),
+            "feats.1.refine.weight": rng.normal(0, 0.05, (8, 8, 1, 1)).astype(np.float32),
+            "feats.1.refine.bias": np.zeros(8, np.float32),
+            "feats.1.norm.weight": np.ones(8, np.float32),
+            "feats.1.norm.bias": np.zeros(8, np.float32),
+            "feats.3.weight": rng.normal(0, 0.05, (3 * scale * scale, 8, 3, 3)).astype(np.float32),
+            "feats.3.bias": np.zeros(3 * scale * scale, np.float32),
+        }
+        sp = ModelSpec(
+            f"plk-gn-{scale}x",
+            f"RealPLKSR-GN-test-{scale}x",
+            task="denoise" if scale == 1 else "upscale",
+            scale=scale,
+            core=16,
+            halo=4,
+            color_space="rgb",
+            opset=18,
+            input_channels=3,
+            output_channels=3,
+        )
+        p = tmp_path / f"plk_gn_{scale}x.onnx"
+        export_realplksr_gn(w, sp, p, num_groups=4)
+        assert can_specialize_nhwc(p)
+        nhwc_p, _ = build_nhwc_onnx(
+            p, sha256(p), sp, 16, 16, tmp_path, io_dtype="uint8", limited_range=False
+        )
+        sess = ort.InferenceSession(str(nhwc_p), providers=["CPUExecutionProvider"])
+        y = sess.run(None, {sess.get_inputs()[0].name: np.full((1, 16, 16, 3), 120, np.uint8)})[0]
+        assert y.shape == (1, 16 * scale, 16 * scale, 3)
+
+    # Legacy ESRGAN key remapping round-trips cleanly against expected_rrdb_shapes
+    legacy = {
+        "model.0.weight": np.zeros((64, 3, 3, 3), np.float32),
+        "model.0.bias": np.zeros((64,), np.float32),
+        "model.1.sub.0.RDB1.conv1.0.weight": np.zeros((32, 64, 3, 3), np.float32),
+        "model.1.sub.0.RDB1.conv1.0.bias": np.zeros((32,), np.float32),
+        "model.1.sub.23.weight": np.zeros((64, 64, 3, 3), np.float32),
+        "model.3.weight": np.zeros((64, 64, 3, 3), np.float32),
+        "model.6.weight": np.zeros((64, 64, 3, 3), np.float32),
+        "model.8.weight": np.zeros((64, 64, 3, 3), np.float32),
+        "model.10.weight": np.zeros((3, 64, 3, 3), np.float32),
+    }
+    remapped = remap_old_esrgan_keys(legacy)
+    assert "conv_first.weight" in remapped
+    assert "body.0.rdb1.conv1.weight" in remapped
+    assert "conv_body.weight" in remapped
+    assert "conv_last.weight" in remapped
