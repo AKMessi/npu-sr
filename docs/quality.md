@@ -30,13 +30,18 @@ at the same 8M setting. This does not represent every real streaming degradation
 - Average all clips equally, retain every per-clip result and also group by source,
   category and original split. A VMAF-saturated synthetic clip remains included.
 
-The [v0.9 recheck](../benchmarks/v0.9/quality.json) gives:
+The [v0.9 recheck](../benchmarks/v0.9/quality.json), [v2.0 validation](../benchmarks/v2.0/summary.md), and [v3.0 quality-ceiling validation](../benchmarks/v3.0/summary.md) give (equal 24-clip arithmetic means, `8M` HW AV1):
 
-| Method | PSNR dB | SSIM | VMAF |
-|---|---:|---:|---:|
-| Bicubic + AV1 | 37.8653 | 0.961910 | 85.6160 |
-| QuickSRNet Small / QNN + AV1 | 39.8693 | 0.971032 | 91.5656 |
-| Difference | +2.0040 | +0.009123 | +5.9496 |
+| Method (`8M` HW AV1) | PSNR dB | SSIM | VMAF | VMAF-NEG |
+|---|---:|---:|---:|---:|
+| Bicubic + AV1 | 37.8653 | 0.961910 | 85.6160 | 81.9471 |
+| v1.0 QuickSRNet Small Y (`realtime`, tiled) | 39.8693 | 0.971032 | 91.5656 | 87.7279 |
+| v2.0 QuickSRNet Small Y (`realtime`, NHWC + color tags) | 39.8665 | 0.971043 | 91.1611 | 89.4601 |
+| v3.0 QuickSRNet Large INT8 RGB (`fast-quality`, 58.8 FPS) | 39.7674 | 0.970949 | 90.9568 | 89.4056 |
+| v3.0 QuickSRNet Large FP16 RGB (18.5 FPS) | 40.1911 | 0.971761 | **91.3059** | **89.7019** |
+| v3.0 SPAN-ch52 (`ultra`, CVPRW 2024 1st Place) | **40.2145** | **0.971966** | 91.2673 | 89.6590 |
+
+Beyond the fixed `8M` 8-bit encoder cap, v3.0 unlocks true end-to-end 10-bit NPU precision (`uint8 → uint16` `rgb48le → yuv420p10le`), geometric self-ensemble (`--ensemble 2|4`), and high-capacity CVPR/ICCV models (`SAFMN-L`, `RealPLKSR-LN`). On 4 diverse corpus scenes, `realplksr-ln-x2 --ensemble 2 --bit-depth 10` (AV1 CRF14) reaches **41.59 dB PSNR (+3.96 dB vs Bicubic)** and **97.05 VMAF**, and on 4× (`270p→1080p`), `4x-ceiling` reaches **35.90 dB / 88.12 VMAF** (**+1.04 dB / +5.53 VMAF** over v2.0 `4x`, **+3.14 dB / +30.0 VMAF** over Bicubic 4×). See [benchmarks/v3.0/summary.md](../benchmarks/v3.0/summary.md).
 
 These are luma-focused measurements, not complete color/perceptual correctness
 or a promise for all content. Colored input is not identical to the original RGB

@@ -1,5 +1,66 @@
 # Changelog
 
+## 3.0.0 — 2026-12-22
+
+### Quality Ceiling on Qualcomm Hexagon NPU
+- **16 New SOTA Models (33 Verified Models Total, Zero PyTorch Dependency):**
+  - Added fail-closed pure-NumPy safetensors and allowlisted PyTorch ZIP readers + static ONNX
+    exporters in `src/npu_sr/sota_models.py`, `quicksr.py`, and `realesrgan.py` with pinned
+    upstream SHA256 verification:
+    - **SPAN** (`span-ch52-x2`, `span-ch52-x4`, CVPRW 2024 NTIRE 1st Place) with exact float64
+      3-layer `Conv3XC` reparameterization into single 3×3 convolutions (`0.178/255` MAE vs golden
+      reference).
+    - **2xNomosUni SPAN** (`span-nomos-x2`, CC-BY-4.0) for fast 2× JPEG/compression restoration.
+    - **EDSR-Base** (`edsr-base-x2`, `edsr-base-x4`, Apache-2.0).
+    - **SAFMN-L** (`safmn-l-x2`, `safmn-l-x4`, ICCV 2023, opset-17 `LayerNormalization` +
+      multi-scale `MaxPool` + `tile_multiple=8` VTCM tiling).
+    - **RealPLKSR-LN** (`realplksr-ln-x2`, `realplksr-ln-x4`, CVPR 2024 17×17 partial large kernel
+      + opset-17 `LayerNormalization` + `Mish`, MIT).
+    - **AIMET QAT INT8 QuickSRNet-Large** (`quicksrnet-large-rgb-x2-int8`,
+      `quicksrnet-large-rgb-x4-int8`) with calibrated `uint8` QDQ envelopes around the Large anchor
+      residual `Add`.
+    - **Real-ESRGAN RRDBNet & 2× Anime** (`realesr-animevideo-x2`, `realesrgan-x4-anime-6b`,
+      `realesrgan-x2plus`, `realesrnet-x4plus`, `realesrgan-x4plus` with `--denoise-strength` DNI
+      interpolation, QNN-native `PRelu(0.2)`, and CRD→DCR `SpaceToDepth`/`DepthToSpace`).
+  - All **33/33 models** verified live on Snapdragon X Plus with strict
+    `{"QNNExecutionProvider": 1}` and numerical agreement.
+- **RGB Color-Matrix Precision, Lanczos Chroma & C¹ Tile Feathering:**
+  - Fixed FFmpeg RGB decode/encode `swscale` BT.601/bilinear default with explicit source matrix +
+    `lanczos+accurate_rnd+full_chroma_int+full_chroma_inp` (`+23.15 dB` Y roundtrip PSNR).
+  - Upgraded NV12 and image chroma upscaling to 3-lobe Lanczos (float32 Lanczos on 10-bit NV12)
+    and upgraded tile overlap stitching to C¹ raised-cosine Hann feathering.
+- **True End-to-End 10-Bit NPU Precision (`uint8 → uint16`) & Cached `IoBinding`:**
+  - Added opset-21 `out_bit_depth` (`8|10|16`) to `fast_graph.py`, feeding native `rgb48le` /
+    `yuv420p10le` directly from Hexagon HTP into 10-bit software encoders without intermediate
+    8-bit quantization (`+0.30 dB` / `+1.14 VMAF` on `span-ch52-x2` at near-equal FPS).
+  - Added 32-entry `(in_ptr, out_ptr)` ORT `IoBinding` cache in `Runtime.run_into()`.
+- **NPU Geometric Self-Ensemble (`--ensemble 1|2|4`) & Zero-Ghosting Anti-Flicker (`--temporal-stabilize`):**
+  - Added `src/npu_sr/enhance_ops.py` with `NHWCEnsembleRunner` (reusing cached `IoBinding` scratch
+    buffers + 16-bit/10-bit internal accumulation and zero-bias integer rounding) and
+    `TemporalStabilizer` (Tukey-biweight 3×3 max-dilated LR motion gate + HR residual guard +
+    instant scene-cut reset across 8/10/16-bit paths).
+- **12 New Quality-Ceiling Presets, Smart `--bitrate auto` & `--encode-preset`:**
+  - Added `fast-quality`, `ultra`, `cinema`, `ceiling`, `restore-2x`, `4x-fast`, `4x-quality`,
+    `4x-ultra`, `4x-ceiling`, `anime-2x`, `anime-pro`, and `restore-pro` (20 presets total; all 8
+    v2.0 presets preserved untouched).
+  - Added `resolve_bitrate()` supporting resolution/FPS/codec-aware `--bitrate auto` (`10M` 1080p30
+    AV1, `40M` 4K30 AV1, `50M` 4K30 HEVC) and `--encode-preset fast|medium|slow`.
+- **Reliability Fix for Heavy SOTA Cold Compilation:**
+  - Serialized hardware D3D11VA/MF codec probes after NPU init for heavy models (`halo >= 12`) to
+    prevent Windows DXCore/MCDM contention timeouts during multi-ten-second cold QNN HTP graph
+    finalization, while preserving 3-way overlapped sub-second startup for lightweight models.
+- **Measured v3.0 Highlights (Snapdragon X Plus, see `benchmarks/v3.0/summary.md`):**
+  - 24-clip frozen 2× corpus (`8M` HW AV1): `span-ch52-x2` **40.2145 dB** (`+2.35 dB` vs Bicubic,
+    `+0.35 dB` vs v2.0, `0.9720` SSIM), `quicksrnet-large-rgb-x2` **40.1911 dB** (`91.31` VMAF /
+    `89.70` NEG), `fast-quality` INT8 **39.7674 dB** at **58.8 FPS** (`+13.6 dB` over Medium on
+    `moving-texture`).
+  - 2× archival ceiling (`realplksr-ln-x2 --ensemble 2 --bit-depth 10` CRF14 AV1): **41.59 dB**
+    (`+3.96 dB` vs Bicubic) and **97.05 / 100 VMAF**.
+  - 4× SOTA ladder (`270p→1080p`, `10M` auto AV1): `4x-fast` 35.07 dB (42.6 FPS) → `4x-quality`
+    SPAN **35.40 dB** (**18.0 FPS**) → `4x-ultra` SAFMN-L **35.65 dB** → `4x-ceiling` RealPLKSR-LN
+    4× TTA **35.90 dB / 88.12 VMAF** (**+1.04 dB / +5.53 VMAF** over v2.0 `4x`, **+3.14 dB /
+    +30.0 VMAF** over Bicubic).
+
 ## 2.0.2 — 2026-11-30
 
 - Update `Pillow` dependency constraint to `>=13.0,<14` to resolve upstream

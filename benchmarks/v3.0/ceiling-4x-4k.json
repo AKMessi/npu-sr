@@ -1,0 +1,1069 @@
+{
+  "schema_version": 3,
+  "environment": {
+    "npu_sr_version": "2.0.2",
+    "timestamp": "2026-12-22T12:06:37.080534+00:00",
+    "git_commit": "8904f34d65c846fafd270b4cf8390f7b6ff6579b",
+    "working_tree_dirty": false,
+    "python_source_sha256": "857377075b40233daf9f59eafc8454a3d5507aca3eabb798d6b5e0415873929e",
+    "os": "Windows",
+    "architecture": "ARM64",
+    "python": "3.12.0",
+    "software_versions": {
+      "npu-sr": "2.0.2",
+      "numpy": "2.5.5",
+      "Pillow": "13.0.0",
+      "onnx": "1.24.0",
+      "onnxruntime-windowsml": "1.25.2.202605110140",
+      "wasdk-Microsoft.Windows.AI.MachineLearning": "2.3.0",
+      "winrt-runtime": "3.2.1"
+    },
+    "power": "not measured",
+    "background_processes": "uncontrolled",
+    "power_state": {
+      "ac_line": "plugged in",
+      "active_power_scheme": "Balanced",
+      "battery_percent": 43,
+      "energy_saver": false
+    },
+    "qnn_catalog_package": "unavailable",
+    "windows_build": 26300,
+    "processor": "Snapdragon(R) X Plus - X1P42100 - Qualcomm(R) Oryon(TM) CPU",
+    "npu_driver": "30.0.219.1000"
+  },
+  "scenes": [
+    "conversation",
+    "animated-leaves",
+    "action",
+    "ui-horizontal"
+  ],
+  "frames_per_scene": 20,
+  "ceiling_2x": {
+    "bicubic-8M-av1": {
+      "mean": {
+        "psnr_y_db": 37.6242,
+        "ssim_y": 0.974297,
+        "vmaf": 87.8426,
+        "vmaf_neg": 85.7172,
+        "median_fps": null,
+        "median_inf_ms": null
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 37.66168302834983,
+          "ssim_y": 0.9631849657376179,
+          "vmaf": 85.874694,
+          "vmaf_neg": 84.007884
+        },
+        "animated-leaves": {
+          "psnr_y_db": 41.31108911081122,
+          "ssim_y": 0.9796601495822221,
+          "vmaf": 86.604801,
+          "vmaf_neg": 82.125615
+        },
+        "action": {
+          "psnr_y_db": 40.52969340762488,
+          "ssim_y": 0.9709555915267066,
+          "vmaf": 99.082462,
+          "vmaf_neg": 98.995592
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 30.99438679207107,
+          "ssim_y": 0.9833876904822889,
+          "vmaf": 79.808513,
+          "vmaf_neg": 77.73955
+        }
+      }
+    },
+    "quicksrnet-large-rgb-x2-int8": {
+      "mean": {
+        "psnr_y_db": 40.7514,
+        "ssim_y": 0.980993,
+        "vmaf": 94.9927,
+        "vmaf_neg": 93.6493,
+        "median_fps": 38.47,
+        "median_inf_ms": 12.04
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 39.87041566655221,
+          "ssim_y": 0.9699017630548151,
+          "vmaf": 93.30225,
+          "vmaf_neg": 91.42,
+          "streaming_fps": 37.39,
+          "median_inf_ms": 12.12,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.23269133561404,
+          "ssim_y": 0.9839540924472258,
+          "vmaf": 92.086403,
+          "vmaf_neg": 90.390094,
+          "streaming_fps": 38.03,
+          "median_inf_ms": 11.99,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.1919174337661,
+          "ssim_y": 0.9737279657980602,
+          "vmaf": 99.419498,
+          "vmaf_neg": 99.35061,
+          "streaming_fps": 38.95,
+          "median_inf_ms": 11.97,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 38.71063259133595,
+          "ssim_y": 0.9963887696173642,
+          "vmaf": 95.162627,
+          "vmaf_neg": 93.436363,
+          "streaming_fps": 38.91,
+          "median_inf_ms": 12.09,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "quicksrnet-large-rgb-x2": {
+      "mean": {
+        "psnr_y_db": 41.1396,
+        "ssim_y": 0.981658,
+        "vmaf": 95.5487,
+        "vmaf_neg": 94.006,
+        "median_fps": 17.01,
+        "median_inf_ms": 50.27
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.037463062441404,
+          "ssim_y": 0.9701793962394264,
+          "vmaf": 93.722629,
+          "vmaf_neg": 91.665521,
+          "streaming_fps": 17.03,
+          "median_inf_ms": 50.25,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.65721924592384,
+          "ssim_y": 0.9853179123320625,
+          "vmaf": 92.566089,
+          "vmaf_neg": 90.693501,
+          "streaming_fps": 16.72,
+          "median_inf_ms": 50.29,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.41906372183883,
+          "ssim_y": 0.9738661948419514,
+          "vmaf": 99.437151,
+          "vmaf_neg": 99.368576,
+          "streaming_fps": 16.98,
+          "median_inf_ms": 50.22,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.44451852090344,
+          "ssim_y": 0.99726911780016,
+          "vmaf": 96.469092,
+          "vmaf_neg": 94.29639,
+          "streaming_fps": 17.06,
+          "median_inf_ms": 50.28,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "quicksrnet-large-rgb-x2-tta4": {
+      "mean": {
+        "psnr_y_db": 41.1952,
+        "ssim_y": 0.98169,
+        "vmaf": 95.4878,
+        "vmaf_neg": 93.9993,
+        "median_fps": 4.21,
+        "median_inf_ms": 228.66
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.071776808224996,
+          "ssim_y": 0.9702188496205254,
+          "vmaf": 93.670213,
+          "vmaf_neg": 91.672653,
+          "streaming_fps": 4.18,
+          "median_inf_ms": 229.37,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.66493721979727,
+          "ssim_y": 0.985315354354276,
+          "vmaf": 92.432644,
+          "vmaf_neg": 90.633162,
+          "streaming_fps": 4.19,
+          "median_inf_ms": 230.62,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.433337585840455,
+          "ssim_y": 0.9738692279611774,
+          "vmaf": 99.435271,
+          "vmaf_neg": 99.367438,
+          "streaming_fps": 4.24,
+          "median_inf_ms": 227.9,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.610693093325246,
+          "ssim_y": 0.9973558647342234,
+          "vmaf": 96.412949,
+          "vmaf_neg": 94.323773,
+          "streaming_fps": 4.25,
+          "median_inf_ms": 227.95,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "span-ch52-x2": {
+      "mean": {
+        "psnr_y_db": 41.1081,
+        "ssim_y": 0.981678,
+        "vmaf": 95.3361,
+        "vmaf_neg": 93.811,
+        "median_fps": 4.65,
+        "median_inf_ms": 206.87
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.07268998346277,
+          "ssim_y": 0.9702342664589185,
+          "vmaf": 93.53652,
+          "vmaf_neg": 91.559505,
+          "streaming_fps": 4.64,
+          "median_inf_ms": 206.92,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.66770672757835,
+          "ssim_y": 0.9853228616127513,
+          "vmaf": 92.320885,
+          "vmaf_neg": 90.516712,
+          "streaming_fps": 4.65,
+          "median_inf_ms": 206.82,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.449723100763066,
+          "ssim_y": 0.9738921307736291,
+          "vmaf": 99.438405,
+          "vmaf_neg": 99.365015,
+          "streaming_fps": 4.65,
+          "median_inf_ms": 207.01,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.242299595785255,
+          "ssim_y": 0.9972613728006193,
+          "vmaf": 96.048689,
+          "vmaf_neg": 93.802828,
+          "streaming_fps": 4.67,
+          "median_inf_ms": 206.82,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "span-ch52-x2-tta2": {
+      "mean": {
+        "psnr_y_db": 41.1329,
+        "ssim_y": 0.981694,
+        "vmaf": 95.2713,
+        "vmaf_neg": 93.7981,
+        "median_fps": 2.53,
+        "median_inf_ms": 387.11
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.07789816597,
+          "ssim_y": 0.9702253362356167,
+          "vmaf": 93.443597,
+          "vmaf_neg": 91.514997,
+          "streaming_fps": 2.53,
+          "median_inf_ms": 387.87,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.69363228817626,
+          "ssim_y": 0.9853487046840043,
+          "vmaf": 92.240808,
+          "vmaf_neg": 90.510534,
+          "streaming_fps": 2.53,
+          "median_inf_ms": 386.63,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.45293488716107,
+          "ssim_y": 0.9739017336149309,
+          "vmaf": 99.431635,
+          "vmaf_neg": 99.360366,
+          "streaming_fps": 2.54,
+          "median_inf_ms": 386.81,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.30721463879508,
+          "ssim_y": 0.9973003783292993,
+          "vmaf": 95.96928,
+          "vmaf_neg": 93.806455,
+          "streaming_fps": 2.53,
+          "median_inf_ms": 387.41,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "safmn-l-x2": {
+      "mean": {
+        "psnr_y_db": 41.0993,
+        "ssim_y": 0.981733,
+        "vmaf": 95.4469,
+        "vmaf_neg": 93.8599,
+        "median_fps": 0.73,
+        "median_inf_ms": 1360.47
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 39.96976080525648,
+          "ssim_y": 0.9702651453769918,
+          "vmaf": 93.692981,
+          "vmaf_neg": 91.582518,
+          "streaming_fps": 0.73,
+          "median_inf_ms": 1359.61,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.53530217625373,
+          "ssim_y": 0.9853054777110819,
+          "vmaf": 92.439681,
+          "vmaf_neg": 90.586997,
+          "streaming_fps": 0.73,
+          "median_inf_ms": 1360.65,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.354667466419016,
+          "ssim_y": 0.973969814174972,
+          "vmaf": 99.439546,
+          "vmaf_neg": 99.368083,
+          "streaming_fps": 0.73,
+          "median_inf_ms": 1360.29,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.53753935276612,
+          "ssim_y": 0.9973933911244107,
+          "vmaf": 96.215312,
+          "vmaf_neg": 93.901925,
+          "streaming_fps": 0.73,
+          "median_inf_ms": 1360.97,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "realplksr-ln-x2": {
+      "mean": {
+        "psnr_y_db": 41.2906,
+        "ssim_y": 0.982089,
+        "vmaf": 95.8758,
+        "vmaf_neg": 94.0862,
+        "median_fps": 0.26,
+        "median_inf_ms": 3773.22
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.115829701526955,
+          "ssim_y": 0.9706546177974028,
+          "vmaf": 94.453392,
+          "vmaf_neg": 91.969361,
+          "streaming_fps": 0.26,
+          "median_inf_ms": 3778.14,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.80106800456097,
+          "ssim_y": 0.9857201670797645,
+          "vmaf": 93.478457,
+          "vmaf_neg": 91.178957,
+          "streaming_fps": 0.27,
+          "median_inf_ms": 3762.28,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "action": {
+          "psnr_y_db": 41.551108403888215,
+          "ssim_y": 0.9744288842610171,
+          "vmaf": 99.488121,
+          "vmaf_neg": 99.402077,
+          "streaming_fps": 0.26,
+          "median_inf_ms": 3772.0,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.694368534196336,
+          "ssim_y": 0.9975542877772566,
+          "vmaf": 96.083092,
+          "vmaf_neg": 93.79451,
+          "streaming_fps": 0.26,
+          "median_inf_ms": 3774.43,
+          "runtime_out_dtype": "uint8",
+          "output_pix_fmt": "yuv420p"
+        }
+      }
+    },
+    "span-ch52-x2-10bit-crf14": {
+      "mean": {
+        "psnr_y_db": 41.4082,
+        "ssim_y": 0.983184,
+        "vmaf": 96.4712,
+        "vmaf_neg": 94.7135,
+        "median_fps": 4.44,
+        "median_inf_ms": 186.97
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.31074226944949,
+          "ssim_y": 0.9725795825762571,
+          "vmaf": 95.142992,
+          "vmaf_neg": 92.949506,
+          "streaming_fps": 4.37,
+          "median_inf_ms": 187.06,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.739892405074045,
+          "ssim_y": 0.9863740312105147,
+          "vmaf": 94.156512,
+          "vmaf_neg": 92.335522,
+          "streaming_fps": 4.51,
+          "median_inf_ms": 186.99,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "action": {
+          "psnr_y_db": 42.28194738951536,
+          "ssim_y": 0.9767704712464678,
+          "vmaf": 99.596352,
+          "vmaf_neg": 99.506395,
+          "streaming_fps": 4.25,
+          "median_inf_ms": 186.92,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.30040614026468,
+          "ssim_y": 0.9970131440412453,
+          "vmaf": 96.988977,
+          "vmaf_neg": 94.062772,
+          "streaming_fps": 4.52,
+          "median_inf_ms": 186.95,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        }
+      }
+    },
+    "realplksr-ln-x2-tta2-10bit-crf14": {
+      "mean": {
+        "psnr_y_db": 41.5861,
+        "ssim_y": 0.983389,
+        "vmaf": 97.0509,
+        "vmaf_neg": 94.9576,
+        "median_fps": 0.13,
+        "median_inf_ms": 7546.36
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 40.353311576809396,
+          "ssim_y": 0.9727711141426846,
+          "vmaf": 96.098048,
+          "vmaf_neg": 93.288001,
+          "streaming_fps": 0.13,
+          "median_inf_ms": 7563.75,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 43.83482104821848,
+          "ssim_y": 0.9865381326855961,
+          "vmaf": 95.432863,
+          "vmaf_neg": 92.90352,
+          "streaming_fps": 0.13,
+          "median_inf_ms": 7547.69,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "action": {
+          "psnr_y_db": 42.30862843306991,
+          "ssim_y": 0.9768613219518073,
+          "vmaf": 99.644248,
+          "vmaf_neg": 99.531557,
+          "streaming_fps": 0.13,
+          "median_inf_ms": 7545.04,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 39.84775797528507,
+          "ssim_y": 0.9973873277000997,
+          "vmaf": 97.028446,
+          "vmaf_neg": 94.107364,
+          "streaming_fps": 0.13,
+          "median_inf_ms": 7543.18,
+          "runtime_out_dtype": "uint16",
+          "output_pix_fmt": "yuv420p10le"
+        }
+      }
+    }
+  },
+  "ladder_4x": {
+    "bicubic-4x": {
+      "mean": {
+        "psnr_y_db": 32.758,
+        "ssim_y": 0.938267,
+        "vmaf": 58.1426,
+        "vmaf_neg": 56.5503,
+        "median_fps": null,
+        "median_inf_ms": null
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 32.460768572997715,
+          "ssim_y": 0.9199433542041352,
+          "vmaf": 58.003807,
+          "vmaf_neg": 56.4926
+        },
+        "animated-leaves": {
+          "psnr_y_db": 35.83546563641039,
+          "ssim_y": 0.9424841238646432,
+          "vmaf": 58.841494,
+          "vmaf_neg": 56.755358
+        },
+        "action": {
+          "psnr_y_db": 36.22266450938617,
+          "ssim_y": 0.9398932641626562,
+          "vmaf": 82.517749,
+          "vmaf_neg": 81.123017
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 26.51312605510199,
+          "ssim_y": 0.950748326353671,
+          "vmaf": 33.207188,
+          "vmaf_neg": 31.830245
+        }
+      }
+    },
+    "quicksrnet-medium-rgb-x4": {
+      "mean": {
+        "psnr_y_db": 34.8536,
+        "ssim_y": 0.95635,
+        "vmaf": 82.5936,
+        "vmaf_neg": 80.4946,
+        "median_fps": 43.52,
+        "median_inf_ms": 3.38
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 34.75780709271977,
+          "ssim_y": 0.9407462542814313,
+          "vmaf": 81.147789,
+          "vmaf_neg": 78.270751,
+          "streaming_fps": 41.79,
+          "median_inf_ms": 3.38,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.49173058183474,
+          "ssim_y": 0.955634284540818,
+          "vmaf": 78.064733,
+          "vmaf_neg": 75.880537,
+          "streaming_fps": 43.59,
+          "median_inf_ms": 3.38,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.130760428310026,
+          "ssim_y": 0.9477339823805763,
+          "vmaf": 95.359493,
+          "vmaf_neg": 93.692838,
+          "streaming_fps": 44.53,
+          "median_inf_ms": 3.39,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 30.033921302304964,
+          "ssim_y": 0.9812851837582669,
+          "vmaf": 75.802535,
+          "vmaf_neg": 74.134284,
+          "streaming_fps": 43.45,
+          "median_inf_ms": 3.45,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "quicksrnet-large-rgb-x4-int8": {
+      "mean": {
+        "psnr_y_db": 35.0685,
+        "ssim_y": 0.958089,
+        "vmaf": 82.6256,
+        "vmaf_neg": 80.8153,
+        "median_fps": 42.61,
+        "median_inf_ms": 3.84
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 34.90532188805328,
+          "ssim_y": 0.9427041189457368,
+          "vmaf": 81.46254,
+          "vmaf_neg": 79.044449,
+          "streaming_fps": 42.36,
+          "median_inf_ms": 3.87,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.50051527432448,
+          "ssim_y": 0.9562388198395669,
+          "vmaf": 78.53548,
+          "vmaf_neg": 76.556381,
+          "streaming_fps": 42.86,
+          "median_inf_ms": 3.82,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 36.87978152144461,
+          "ssim_y": 0.9479142459035339,
+          "vmaf": 94.774335,
+          "vmaf_neg": 93.224385,
+          "streaming_fps": 42.27,
+          "median_inf_ms": 3.83,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 30.988307382343315,
+          "ssim_y": 0.9854973183054666,
+          "vmaf": 75.73013,
+          "vmaf_neg": 74.435876,
+          "streaming_fps": 44.83,
+          "median_inf_ms": 3.85,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "quicksrnet-large-rgb-x4": {
+      "mean": {
+        "psnr_y_db": 35.2466,
+        "ssim_y": 0.958688,
+        "vmaf": 84.8779,
+        "vmaf_neg": 82.8129,
+        "median_fps": 37.66,
+        "median_inf_ms": 14.7
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 34.916688769399336,
+          "ssim_y": 0.9428098577283409,
+          "vmaf": 82.16955,
+          "vmaf_neg": 79.453372,
+          "streaming_fps": 36.54,
+          "median_inf_ms": 14.72,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.60917994736234,
+          "ssim_y": 0.9566452745484124,
+          "vmaf": 78.996,
+          "vmaf_neg": 76.85529,
+          "streaming_fps": 38.11,
+          "median_inf_ms": 14.67,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.009042173596626,
+          "ssim_y": 0.9483073254453863,
+          "vmaf": 95.336597,
+          "vmaf_neg": 93.740516,
+          "streaming_fps": 38.47,
+          "median_inf_ms": 14.65,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 31.45132045977375,
+          "ssim_y": 0.986987742879653,
+          "vmaf": 83.009634,
+          "vmaf_neg": 81.202565,
+          "streaming_fps": 37.22,
+          "median_inf_ms": 14.72,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "span-ch52-x4": {
+      "mean": {
+        "psnr_y_db": 35.3968,
+        "ssim_y": 0.959376,
+        "vmaf": 85.0725,
+        "vmaf_neg": 83.0954,
+        "median_fps": 17.97,
+        "median_inf_ms": 48.07
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 35.23521334326396,
+          "ssim_y": 0.9442529886268317,
+          "vmaf": 82.230773,
+          "vmaf_neg": 79.832185,
+          "streaming_fps": 17.99,
+          "median_inf_ms": 48.03,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.76498167666705,
+          "ssim_y": 0.9574440986327925,
+          "vmaf": 79.180879,
+          "vmaf_neg": 77.146061,
+          "streaming_fps": 17.89,
+          "median_inf_ms": 48.07,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.23691929501281,
+          "ssim_y": 0.949838139517885,
+          "vmaf": 95.417884,
+          "vmaf_neg": 93.899929,
+          "streaming_fps": 17.99,
+          "median_inf_ms": 48.07,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 31.350091350253003,
+          "ssim_y": 0.9859696255463469,
+          "vmaf": 83.460594,
+          "vmaf_neg": 81.503243,
+          "streaming_fps": 17.95,
+          "median_inf_ms": 48.07,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "safmn-l-x4": {
+      "mean": {
+        "psnr_y_db": 35.6514,
+        "ssim_y": 0.960822,
+        "vmaf": 85.9683,
+        "vmaf_neg": 84.0802,
+        "median_fps": 3.07,
+        "median_inf_ms": 318.37
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 35.04137954994156,
+          "ssim_y": 0.9448964861535105,
+          "vmaf": 82.487643,
+          "vmaf_neg": 80.086797,
+          "streaming_fps": 3.02,
+          "median_inf_ms": 323.75,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.86611548391873,
+          "ssim_y": 0.958385155134853,
+          "vmaf": 79.835324,
+          "vmaf_neg": 77.956726,
+          "streaming_fps": 3.07,
+          "median_inf_ms": 318.28,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.23848343717347,
+          "ssim_y": 0.95100608050638,
+          "vmaf": 96.318628,
+          "vmaf_neg": 94.761086,
+          "streaming_fps": 3.07,
+          "median_inf_ms": 318.31,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 32.45950621656677,
+          "ssim_y": 0.9889992623701606,
+          "vmaf": 85.231787,
+          "vmaf_neg": 83.516191,
+          "streaming_fps": 3.07,
+          "median_inf_ms": 318.42,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "realplksr-ln-x4": {
+      "mean": {
+        "psnr_y_db": 35.8166,
+        "ssim_y": 0.961921,
+        "vmaf": 88.108,
+        "vmaf_neg": 85.385,
+        "median_fps": 1.5,
+        "median_inf_ms": 661.6
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 35.307029889476276,
+          "ssim_y": 0.9459872342883783,
+          "vmaf": 84.240586,
+          "vmaf_neg": 81.027808,
+          "streaming_fps": 1.49,
+          "median_inf_ms": 665.31,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 37.99053424443271,
+          "ssim_y": 0.9591825081361024,
+          "vmaf": 82.756498,
+          "vmaf_neg": 79.673598,
+          "streaming_fps": 1.49,
+          "median_inf_ms": 661.53,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.58589483402457,
+          "ssim_y": 0.952740739130889,
+          "vmaf": 98.258068,
+          "vmaf_neg": 96.257087,
+          "streaming_fps": 1.5,
+          "median_inf_ms": 661.54,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 32.3830116017378,
+          "ssim_y": 0.9897716216645321,
+          "vmaf": 87.176865,
+          "vmaf_neg": 84.581506,
+          "streaming_fps": 1.5,
+          "median_inf_ms": 661.66,
+          "bitrate": "10M"
+        }
+      }
+    },
+    "realplksr-ln-x4-tta4": {
+      "mean": {
+        "psnr_y_db": 35.898,
+        "ssim_y": 0.962141,
+        "vmaf": 88.1191,
+        "vmaf_neg": 85.4726,
+        "median_fps": 0.37,
+        "median_inf_ms": 2662.81
+      },
+      "per_clip": {
+        "conversation": {
+          "psnr_y_db": 35.33374922542927,
+          "ssim_y": 0.946130764953498,
+          "vmaf": 84.245548,
+          "vmaf_neg": 81.106626,
+          "streaming_fps": 0.37,
+          "median_inf_ms": 2663.33,
+          "bitrate": "10M"
+        },
+        "animated-leaves": {
+          "psnr_y_db": 38.01076047089106,
+          "ssim_y": 0.9592628425825401,
+          "vmaf": 82.592082,
+          "vmaf_neg": 79.658246,
+          "streaming_fps": 0.37,
+          "median_inf_ms": 2661.87,
+          "bitrate": "10M"
+        },
+        "action": {
+          "psnr_y_db": 37.6404808217771,
+          "ssim_y": 0.9529751495560516,
+          "vmaf": 98.28402,
+          "vmaf_neg": 96.283103,
+          "streaming_fps": 0.37,
+          "median_inf_ms": 2662.29,
+          "bitrate": "10M"
+        },
+        "ui-horizontal": {
+          "psnr_y_db": 32.606951519903234,
+          "ssim_y": 0.9901958367428202,
+          "vmaf": 87.354699,
+          "vmaf_neg": 84.842476,
+          "streaming_fps": 0.37,
+          "median_inf_ms": 2667.87,
+          "bitrate": "10M"
+        }
+      }
+    }
+  },
+  "throughput_4k_and_restoration": {
+    "fast-quality-4k-av1": {
+      "model": "quicksrnet-large-rgb-x2-int8",
+      "preset": "fast-quality",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "frames": 30,
+      "tile_count": 12,
+      "codec": "av1",
+      "bitrate": "40M",
+      "streaming_fps": 14.09,
+      "median_inf_ms": 54.91,
+      "startup_ms": 2995.2,
+      "temporal_stabilization": null
+    },
+    "fast-quality-4k-hevc": {
+      "model": "quicksrnet-large-rgb-x2-int8",
+      "preset": "fast-quality",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "frames": 30,
+      "tile_count": 12,
+      "codec": "hevc",
+      "bitrate": "50M",
+      "streaming_fps": 14.51,
+      "median_inf_ms": 54.62,
+      "startup_ms": 728.2,
+      "temporal_stabilization": null
+    },
+    "ultra-4k-av1": {
+      "model": "span-ch52-x2",
+      "preset": "ultra",
+      "input_resolution": [
+        1920,
+        1080
+      ],
+      "output_resolution": [
+        3840,
+        2160
+      ],
+      "frames": 30,
+      "tile_count": 12,
+      "codec": "av1",
+      "bitrate": "40M",
+      "streaming_fps": 1.45,
+      "median_inf_ms": 674.6,
+      "startup_ms": 6863.8,
+      "temporal_stabilization": null
+    },
+    "restore-2x-compressed": {
+      "model": "span-nomos-x2",
+      "preset": "restore-2x",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "frames": 60,
+      "tile_count": 1,
+      "codec": "av1",
+      "bitrate": "10M",
+      "streaming_fps": 3.54,
+      "median_inf_ms": 205.79,
+      "startup_ms": 18192.1,
+      "temporal_stabilization": {
+        "strength": 0.25,
+        "tau": 10.0,
+        "scene_cut_threshold": 12.0,
+        "frames_processed": 60,
+        "scene_cuts_reset": 0
+      }
+    },
+    "anime-2x-540p": {
+      "model": "realesr-animevideo-x2",
+      "preset": "anime-2x",
+      "input_resolution": [
+        960,
+        540
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "frames": 20,
+      "tile_count": 1,
+      "codec": "av1",
+      "bitrate": "10M",
+      "streaming_fps": 10.14,
+      "median_inf_ms": 89.49,
+      "startup_ms": 8146.6,
+      "temporal_stabilization": null
+    },
+    "anime-pro-270p": {
+      "model": "realesrgan-x4-anime-6b",
+      "preset": "anime-pro",
+      "input_resolution": [
+        480,
+        270
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "frames": 20,
+      "tile_count": 1,
+      "codec": "av1",
+      "bitrate": "10M",
+      "streaming_fps": 4.7,
+      "median_inf_ms": 204.62,
+      "startup_ms": 19078.3,
+      "temporal_stabilization": null
+    },
+    "restore-pro-dn05-270p": {
+      "model": "realesrgan-x4plus (dn=0.50)",
+      "preset": "restore-pro",
+      "input_resolution": [
+        480,
+        270
+      ],
+      "output_resolution": [
+        1920,
+        1080
+      ],
+      "frames": 20,
+      "tile_count": 1,
+      "codec": "av1",
+      "bitrate": "10M",
+      "streaming_fps": 1.83,
+      "median_inf_ms": 538.77,
+      "startup_ms": 67124.5,
+      "temporal_stabilization": null
+    }
+  }
+}

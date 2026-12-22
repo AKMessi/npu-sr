@@ -1,17 +1,17 @@
-# Architecture (v2.0)
+# Architecture (v3.0)
 
 ```mermaid
 flowchart TD
-    source[SDR / opt-in HDR, VFR, rotated, multi-stream video] --> decode[FFmpeg D3D11VA hardware decode]
+    source[SDR / opt-in HDR, VFR, rotated, multi-stream video] --> decode[FFmpeg D3D11VA hardware decode + BT.709/Lanczos RGB]
     decode --> ringIn[Zero-copy pre-allocated frame ring / depth-2 queue]
     ringIn --> split{Model color space}
-    split -->|Luminance NV12| npuY[Hexagon NPU: NHWC uint8-IO Y-SR via ORT IoBinding]
-    split -->|Luminance NV12| cpuUV[2-thread Oryon CPU: parallel BICUBIC U/V]
-    split -->|Native RGB 2x/4x| npuRGB[Hexagon NPU: NHWC uint8-IO RGB FP16 or AIMET QAT INT8]
-    npuY --> ringOut[Pre-allocated output ring / feathered halo stitch]
+    split -->|Luminance NV12| npuY[Hexagon NPU: NHWC uint8->uint8/uint16 Y-SR via cached IoBinding + optional TTA]
+    split -->|Luminance NV12| cpuUV[2-thread Oryon CPU: parallel Lanczos U/V]
+    split -->|Native RGB 2x/4x| npuRGB[Hexagon NPU: NHWC uint8->uint8/uint16 FP16 or INT8 via cached IoBinding + optional TTA]
+    npuY --> ringOut[Pre-allocated output ring / C1 Hann feathered stitch / optional Tukey anti-flicker]
     cpuUV --> ringOut
     npuRGB --> ringOut
-    ringOut --> encode[FFmpeg QCOM Media Foundation AV1/HEVC/H.264 or 10-bit software]
+    ringOut --> encode[FFmpeg QCOM HW AV1/HEVC/H.264 auto-bitrate or true 10-bit rgb48le/yuv420p10le software]
     encode --> validate[Packet/decoded timeline, color tags, audio/sub/chapter audit]
     validate --> output[Atomic enhanced output]
 ```
@@ -25,56 +25,45 @@ only when their executed proofs pass (`Format d3d11 chosen by get_format()` and
 
 | Responsibility | Module |
 |---|---|
-| CLI, presets, and errors | `cli.py`, `errors.py`, `progress.py` |
+| CLI, 20 presets, and errors | `cli.py`, `errors.py`, `progress.py` |
 | Setup, fast WinReg/PDH telemetry, diagnostics | `setup.py`, `install_ffmpeg.py`, `capabilities.py`, `diagnostics.py`, `monitoring.py` |
-| Model registry, pure-NumPy readers/exporters | `model.py`, `acquire.py`, `acquire_models.py`, `quicksr.py`, `realesrgan.py`, `weights.py` |
-| NHWC `uint8`-IO graph specialization & HTP opt-3 | `fast_graph.py`, `cache.py` |
-| Windows ML/QNN bootstrap & strict ORT runtime | `qnn.py`, `runtime.py` |
-| Fast NHWC image pipeline & feathered stitching | `image.py` |
-| FFmpeg media fidelity, 10-bit, color/stream mux | `ffmpeg.py` |
+| Model registry, pure-NumPy readers/exporters (33 models) | `model.py`, `acquire.py`, `acquire_models.py`, `quicksr.py`, `realesrgan.py`, `sota_models.py`, `weights.py` |
+| NHWC `uint8→uint8/uint16` specialization & HTP opt-3 | `fast_graph.py`, `cache.py` |
+| Geometric self-ensemble (TTA) & Tukey anti-flicker | `enhance_ops.py` |
+| Windows ML/QNN bootstrap & cached-IoBinding ORT runtime | `qnn.py`, `runtime.py` |
+| Fast NHWC image pipeline & C¹ Hann feathered stitching | `image.py` |
+| FFmpeg media fidelity, BT.709/Lanczos RGB, auto-bitrate, 10-bit | `ffmpeg.py` |
 | Ordered streaming, NV12/RGB zero-copy enhancers | `video.py`, `planar.py`, `stream.py` |
 | Crash-safe resumable video & warm-session batch | `resumable.py`, `batch.py` |
 | Timeline validation & resource statistics | `video_validation.py`, `video_stats.py` |
 | Benchmarks and quality evaluation | `benchmark.py`, `suite.py`, `video_benchmark.py`, `video_quality.py`, `quality_gate.py` |
 | Experimental temporal research | `temporal.py`, `temporal_model.py` |
 
-## Zero-Copy NHWC `uint8`-IO Execution
+## Zero-Copy NHWC `uint8 → uint8/uint16` Execution & Quality-Ceiling Ops
 
 On Qualcomm Hexagon HTP, NCHW floating-point tensors incur severe compiler layout
-overhead and force CPU float32 normalization/quantization plus 12-tile stitching per
-frame. In v2.0, `fast_graph.py` specializes any verified static ONNX graph into a
-cached NHWC native `uint8`-I/O graph with `htp_graph_finalization_optimization_mode=3`:
+overhead and force CPU float32 normalization/quantization. `fast_graph.py` specializes
+any verified static ONNX graph into a cached NHWC graph with
+`htp_graph_finalization_optimization_mode=3`:
 
-- **Full-frame execution** up to 1080p→4K for lightweight 2× models (1 NPU call per frame
-  instead of 12–40 tiles), and up to 540p→4K / 360p→1440p for 4× models.
-- **Feathered large-tile NHWC execution** (`stitch_tile_feathered`) for deep 64-channel
-  models at high resolution (e.g., 4× Real-ESRGAN 540p→4K), eliminating tile seams.
-- **Zero-allocation `Runtime.run_into()`** via ORT `IoBinding` backed by pre-allocated
-  frame ring buffers (`pipeline_depth + 4` slots), removing Windows 4K `VirtualAlloc`
-  page-fault overhead.
-- **Heterogeneous overlap**: For NV12 luminance models (`FastNV12Enhancer`), two Oryon
-  CPU threads execute BICUBIC U/V chroma upscaling concurrently while Hexagon NPU
-  processes Y. For native RGB models (`FastRGBVideoEnhancer`), FFmpeg's NEON SIMD
-  handles NV12↔RGB24 in parallel OS processes while Python passes raw RGB24 bytes
-  straight into the NPU with ~0.03 ms host overhead.
-
-## Startup, Telemetry, Reliability, and Contracts
-
-- **Sub-second warm startup**: Registry-based hardware detection (`<1 ms`), native
-  `powrprof.dll` power-plan query (`<2 ms`), overlapped NPU session initialization +
-  parallel D3D11VA/MF codec probes, and schema-v2 `ContextCache` reuse.
-- **Zero-overhead live telemetry**: Native `pdh.dll` `AcceleratorTelemetry` polls
-  Windows GPU/NPU/Video Engine utilization counters in `<1 ms` with zero subprocesses.
-- **Strict execution proofs**: `--device npu` keeps `session.disable_cpu_ep_fallback=1`
-  and ORT kernel profiling verifying exclusively `QNNExecutionProvider` on every load,
-  including context cache hits. See [QNN details](qnn.md).
-- **Reference-grade media fidelity**: Preserves `color_primaries`, `color_trc`,
-  `colorspace`, and `color_range` (`tv` and `pc`) across MP4 (`+write_colr`) and MKV;
-  supports true 10-bit `yuv420p10le` software HEVC/AV1, multi-audio (`--audio all`),
-  subtitles (`--subtitles copy`), chapters/metadata (`--keep-metadata`), and opt-in
-  `--auto-rotate`, `--preserve-sar`, `--allow-vfr`, and `--hdr-to-sdr`.
-- **Crash-safe resumable & batch**: `--resume` splits long videos losslessly at IDR
-  keyframes with atomic JSON checkpoints and lossless concat + original stream muxing.
-  `npu-sr batch` keeps warm NPU sessions alive across same-resolution photos.
+- **VTCM-aware tiling (`tile_multiple` & `max_full_frame_pixels`):** Full-frame execution
+  up to 1080p→4K for lightweight 2× models, and clean 2×2/large VTCM-friendly tiles with
+  C¹ raised-cosine Hann overlap feathering (`stitch_tile_feathered`) for deep SOTA models
+  (`SAFMN-L`, `RealPLKSR-LN`, `RRDBNet`) so QNN HTP graph finalization never stalls.
+- **Native `uint8 → uint16` HTP Precision:** Opset-21 `QuantizeLinear` outputs `uint16`
+  (`rgb48le` 16-bit RGB or `yuv420p10le` 10-bit Y) directly from Hexagon HTP both for true
+  10-bit archival encoding (`--bit-depth 10`) and for high-precision internal accumulation
+  during `--ensemble 2|4` geometric self-ensemble.
+- **Cached `IoBinding` & Flip-Average TTA:** `Runtime.run_into()` caches up to 32
+  `(in_ptr, out_ptr)` ORT `IoBinding` objects; `NHWCEnsembleRunner` reuses fixed contiguous
+  scratch buffers so 2×/4× flip passes hit cached bindings with zero recompilation or heap
+  churn and exact zero-bias integer rounding (`65535 == 255 * 257`).
+- **Zero-Ghosting Motion-Gated Anti-Flicker (`TemporalStabilizer`):** Computes a 3×3
+  max-dilated LR motion mask, an HR residual guard, and a Tukey biweight that reaches exact
+  `0.0` at the motion threshold plus instant hard scene-cut reset across 8/10/16-bit paths.
+- **Heterogeneous overlap & cold-compile safety:** Lightweight models overlap NPU session
+  init with parallel D3D11VA/MF codec probes for ~515 ms warm startup; heavy SOTA models
+  (`halo >= 12`) serialize hardware codec probes after NPU init so multi-ten-second cold
+  QNN HTP compilation never contends with Windows DXCore/MCDM.
 - See [models](models.md), [image pipeline](image-pipeline.md),
   [video pipeline](video-pipeline.md), and [hardware codecs](hardware-codecs.md).
