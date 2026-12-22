@@ -402,3 +402,65 @@ def test_hardware_4k60_hevc_probe_succeeds_without_software_fallback():
     assert "HEVC" in ev["transform"]
     assert ev["encoded_probe"]["resolution"] == [3840, 2160]
     assert ev["encoded_probe"]["frame_rate"] == "60000/1001"
+
+
+@pytest.mark.video_hw
+@pytest.mark.parametrize(
+    "model,frame_format",
+    [("quicksrnet-small-y-x2", "nv12"), ("quicksrnet-medium-rgb-x2", "rgb24")],
+)
+def test_npu_true_ten_bit_u16_output_end_to_end(tmp_path: Path, model: str, frame_format: str):
+    ff = tool_path()
+    src = tmp_path / "src10_npu.mp4"
+    out = tmp_path / f"out10_{frame_format}.mp4"
+    run_tool(
+        [
+            str(ff),
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=640x360:rate=30:duration=0.2",
+            "-vf",
+            "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "14",
+            "-pix_fmt",
+            "yuv420p",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-movflags",
+            "+write_colr",
+            str(src),
+        ]
+    )
+    rep = process_video(
+        src,
+        out,
+        VideoSettings(
+            model=model,
+            device="npu",
+            decode="hardware",
+            encode="software",
+            codec="hevc",
+            bit_depth=10,
+            frame_format=frame_format,
+            npu_performance="burst",
+            pipeline_depth=2,
+            ffmpeg=ff,
+            include_audit_hashes=False,
+        ),
+    )
+    assert rep["runtime_out_dtype"] == "uint16"
+    assert rep["output"]["pix_fmt"] == "yuv420p10le"
+    assert rep["output"]["color_space"] == "bt709"
+    assert rep["execution_evidence"]["executed_kernel_counts"] == {"QNNExecutionProvider": 1}

@@ -100,11 +100,14 @@ def derived_graph_key(
     channels: int,
     scale: int,
     quantized: bool = False,
+    out_bit_depth: int = 8,
 ) -> str:
     payload = (
         f"nhwc-v2:{source_sha256}:{tile_height}x{tile_width}x{channels}"
         f":scale={scale}:io={io_dtype}:limited={int(limited_range)}:q={int(quantized)}"
     )
+    if out_bit_depth != 8:
+        payload += f":outbits={out_bit_depth}"
     return hashlib.sha256(payload.encode("ascii")).hexdigest()
 
 
@@ -118,15 +121,20 @@ def build_nhwc_onnx(
     *,
     io_dtype: str = "uint8",
     limited_range: bool = True,
+    out_bit_depth: int = 8,
 ) -> tuple[Path, str]:
-    """Derive and atomically cache an NHWC (optionally native uint8-I/O) ONNX graph.
+    """Derive and atomically cache an NHWC (optionally native uint8/uint16-I/O) ONNX graph.
 
     Preserves exact model weights and adds boundary DequantizeLinear/Clip/Transpose/
     QuantizeLinear nodes so QNN HTP executes in native NHWC without CPU float copies.
-    Supports both FP16 and AIMET QAT W8A8 INT8 graphs (1-ch luminance or 3-ch RGB).
+    Supports FP16 (with 8-bit uint8 or 10/16-bit uint16 output) and AIMET QAT W8A8 INT8 graphs.
     """
     if io_dtype not in {"uint8", "float32"}:
         raise ValueError(f"Unsupported io_dtype: {io_dtype}")
+    if out_bit_depth not in {8, 10, 16}:
+        raise ValueError(f"Unsupported out_bit_depth: {out_bit_depth}")
+    if out_bit_depth != 8 and (io_dtype != "uint8" or spec.quantized):
+        raise ValueError("High-bit-depth output (10/16-bit) requires float models with uint8 input")
     channels = spec.input_channels
     out_channels = spec.out_channels
     key = derived_graph_key(
@@ -138,6 +146,7 @@ def build_nhwc_onnx(
         channels=channels,
         scale=spec.scale,
         quantized=spec.quantized,
+        out_bit_depth=out_bit_depth,
     )
     target_dir = cache_dir / "derived"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -237,34 +246,62 @@ def build_nhwc_onnx(
                     perm=[0, 2, 3, 1],
                 )
             )
-        post_nodes.append(
-            helper.make_node(
-                "QuantizeLinear",
-                ["__npusr_out_nhwc", "__npusr_io_scale", "__npusr_io_zp"],
-                [orig_out],
+        if out_bit_depth == 8:
+            post_nodes.append(
+                helper.make_node(
+                    "QuantizeLinear",
+                    ["__npusr_out_nhwc", "__npusr_io_scale", "__npusr_io_zp"],
+                    [orig_out],
+                )
             )
-        )
-        tensor_proto = TensorProto.UINT8
+            out_tensor_proto = TensorProto.UINT8
+        else:
+            if out_bit_depth == 10:
+                out_scale_val = (
+                    np.float32(1.0 / (219.0 * 4.0)) if limited_range else np.float32(1.0 / 1023.0)
+                )
+                out_zp_val = np.uint16(64) if limited_range else np.uint16(0)
+            else:
+                out_scale_val = np.float32(1.0 / 65535.0)
+                out_zp_val = np.uint16(0)
+            initializers.extend(
+                [
+                    numpy_helper.from_array(np.array(out_scale_val, np.float32), "__npusr_out_s16"),
+                    numpy_helper.from_array(np.array(out_zp_val, np.uint16), "__npusr_out_zp16"),
+                ]
+            )
+            post_nodes.append(
+                helper.make_node(
+                    "QuantizeLinear",
+                    ["__npusr_out_nhwc", "__npusr_out_s16", "__npusr_out_zp16"],
+                    [orig_out],
+                )
+            )
+            out_tensor_proto = TensorProto.UINT16
+        in_tensor_proto = TensorProto.UINT8
     else:
         pre_nodes.append(helper.make_node("Transpose", [orig_in], [inner_in], perm=[0, 3, 1, 2]))
         post_nodes.append(helper.make_node("Transpose", [inner_out], [orig_out], perm=[0, 2, 3, 1]))
-        tensor_proto = TensorProto.FLOAT
+        in_tensor_proto = TensorProto.FLOAT
+        out_tensor_proto = TensorProto.FLOAT
 
     in_shape = [1, tile_height, tile_width, channels]
     out_shape = [1, tile_height * spec.scale, tile_width * spec.scale, out_channels]
     graph = helper.make_graph(
         [*pre_nodes, *core_nodes, *post_nodes],
         f"{spec.identifier}_nhwc_{tile_height}x{tile_width}",
-        [helper.make_tensor_value_info(orig_in, tensor_proto, in_shape)],
-        [helper.make_tensor_value_info(orig_out, tensor_proto, out_shape)],
+        [helper.make_tensor_value_info(orig_in, in_tensor_proto, in_shape)],
+        [helper.make_tensor_value_info(orig_out, out_tensor_proto, out_shape)],
         initializers,
     )
+    min_opset = 21 if out_bit_depth != 8 else 13
+    min_ir = 10 if out_bit_depth != 8 else 8
     model = helper.make_model(
         graph,
-        opset_imports=[helper.make_opsetid("", max(13, spec.opset))],
+        opset_imports=[helper.make_opsetid("", max(min_opset, spec.opset))],
         producer_name="npu-sr",
     )
-    model.ir_version = max(8, base.ir_version)
+    model.ir_version = max(min_ir, base.ir_version)
     onnx.checker.check_model(model)
     tmp = target.with_name(f".{key}.{uuid.uuid4().hex}.tmp.onnx")
     try:

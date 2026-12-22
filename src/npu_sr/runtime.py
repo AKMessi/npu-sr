@@ -44,6 +44,7 @@ class Runtime:
         input_shape: list[int] | None = None,
         output_shape: list[int] | None = None,
         io_dtype: str = "float32",
+        out_dtype: str | None = None,
         layout: str = "nchw",
         graph_key: str | None = None,
     ) -> None:
@@ -53,17 +54,30 @@ class Runtime:
         self.cache_dir = cache_dir
         if performance_mode not in {"default", "burst", "sustained_high_performance"}:
             raise SRException(f"Unsupported QNN performance mode: {performance_mode}")
-        if io_dtype not in {"float32", "uint8"}:
+        if io_dtype not in {"float32", "uint8", "uint16"}:
             raise SRException(f"Unsupported runtime io_dtype: {io_dtype}")
+        resolved_out_dtype = out_dtype if out_dtype is not None else io_dtype
+        if resolved_out_dtype not in {"float32", "uint8", "uint16"}:
+            raise SRException(f"Unsupported runtime out_dtype: {resolved_out_dtype}")
+        _np_map = {"float32": np.float32, "uint8": np.uint8, "uint16": np.uint16}
+        _ort_map = {
+            "float32": "tensor(float)",
+            "uint8": "tensor(uint8)",
+            "uint16": "tensor(uint16)",
+        }
         self.performance_mode = performance_mode
         self.io_dtype = io_dtype
-        self.np_dtype = np.uint8 if io_dtype == "uint8" else np.float32
-        self.ort_tensor_type = "tensor(uint8)" if io_dtype == "uint8" else "tensor(float)"
+        self.out_dtype = resolved_out_dtype
+        self.np_dtype = _np_map[io_dtype]
+        self.out_np_dtype = _np_map[resolved_out_dtype]
+        self.ort_tensor_type = _ort_map[io_dtype]
+        self.out_ort_tensor_type = _ort_map[resolved_out_dtype]
         self.layout = layout
         self.graph_key = graph_key
         self._graph_path = override_graph if override_graph is not None else path
         self.run_calls = 0
         self._loaded_context = False
+        self._iobinding_cache: dict[tuple[int, int], Any] = {}
         self.spec = manifest_spec(self.manifest)
         self.input_shape = list(input_shape) if input_shape is not None else self.spec.input_shape
         self.output_shape = (
@@ -160,6 +174,8 @@ class Runtime:
                         io_dtype=self.io_dtype,
                         layout=self.layout,
                     )
+                    if self.out_dtype != self.io_dtype:
+                        extra_sig["out_dtype"] = self.out_dtype
                 cache = ContextCache(
                     self.cache_dir,
                     self.manifest["sha256"],
@@ -236,16 +252,22 @@ class Runtime:
                     or inputs[0].type != self.ort_tensor_type
                     or len(outputs) != 1
                     or outputs[0].shape != self.output_shape
+                    or getattr(outputs[0], "type", self.out_ort_tensor_type)
+                    != self.out_ort_tensor_type
                 ):
                     raise NPUUnavailable("The model does not match its fixed registry contract.")
                 proof_started = perf_counter()
-                proof_fill = 128 if self.io_dtype == "uint8" else 0.5
+                proof_fill = (
+                    128
+                    if self.io_dtype == "uint8"
+                    else (32768 if self.io_dtype == "uint16" else 0.5)
+                )
                 output = session.run(
                     None, {inputs[0].name: np.full(self.input_shape, proof_fill, self.np_dtype)}
                 )[0]
                 self.startup_phases["proof_inference_ms"] = (perf_counter() - proof_started) * 1000
                 if output.shape != tuple(self.output_shape) or (
-                    self.io_dtype == "float32" and not np.isfinite(output).all()
+                    self.out_dtype == "float32" and not np.isfinite(output).all()
                 ):
                     raise NPUUnavailable("QNN proof inference returned an invalid output.")
                 verification_started = perf_counter()
@@ -306,6 +328,7 @@ class Runtime:
             or inputs[0].type != self.ort_tensor_type
             or len(outputs) != 1
             or outputs[0].shape != self.output_shape
+            or getattr(outputs[0], "type", self.out_ort_tensor_type) != self.out_ort_tensor_type
         ):
             raise SRException(
                 "Incompatible ONNX model: expected fixed registry input/output shapes."
@@ -320,7 +343,7 @@ class Runtime:
         except Exception as exc:
             raise SRException(f"{self.label} inference failed: {exc}") from exc
         if output.shape != tuple(self.output_shape) or (
-            self.io_dtype == "float32" and not np.isfinite(output).all()
+            self.out_dtype == "float32" and not np.isfinite(output).all()
         ):
             raise SRException("Model returned an invalid tensor.")
         self.run_calls += 1
@@ -338,24 +361,31 @@ class Runtime:
             )
         if (
             output.shape != tuple(self.output_shape)
-            or output.dtype != self.np_dtype
+            or output.dtype != self.out_np_dtype
             or not output.flags.c_contiguous
         ):
             raise SRException(
-                f"Expected contiguous {self.io_dtype} output with shape {self.output_shape}."
+                f"Expected contiguous {self.out_dtype} output with shape {self.output_shape}."
             )
         try:
-            io_binding = self.session.io_binding()
-            io_binding.bind_cpu_input(self.input_name, tensor)
-            io_binding.bind_output(
-                self.output_name,
-                "cpu",
-                0,
-                self.np_dtype,
-                self.output_shape,
-                output.ctypes.data,
-            )
+            ptr_key = (tensor.ctypes.data, output.ctypes.data)
+            io_binding = self._iobinding_cache.get(ptr_key)
+            if io_binding is None:
+                if len(self._iobinding_cache) >= 32:
+                    self._iobinding_cache.clear()
+                io_binding = self.session.io_binding()
+                io_binding.bind_cpu_input(self.input_name, tensor)
+                io_binding.bind_output(
+                    self.output_name,
+                    "cpu",
+                    0,
+                    self.out_np_dtype,
+                    self.output_shape,
+                    output.ctypes.data,
+                )
+                self._iobinding_cache[ptr_key] = io_binding
             self.session.run_with_iobinding(io_binding)
         except Exception as exc:
+            self._iobinding_cache.clear()
             raise SRException(f"{self.label} inference failed: {exc}") from exc
         self.run_calls += 1

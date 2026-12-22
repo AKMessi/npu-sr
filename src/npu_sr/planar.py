@@ -179,6 +179,26 @@ def _resize_chroma_plane(plane: np.ndarray, width: int, height: int) -> np.ndarr
     return np.asarray(resized, dtype=np.uint8)
 
 
+def _resize_chroma_plane_10bit(
+    plane: np.ndarray, width: int, height: int, limited_range: bool
+) -> np.ndarray:
+    """Resize one 8-bit chroma plane directly in float32 Lanczos to 10-bit uint16."""
+    plane_f32 = np.ascontiguousarray(plane, dtype=np.float32)
+    resized = np.array(
+        Image.fromarray(plane_f32, mode="F").resize((width, height), Image.Resampling.LANCZOS),
+        dtype=np.float32,
+        copy=True,
+    )
+    if limited_range:
+        resized *= 4.0
+        np.clip(resized, 64.0, 960.0, out=resized)
+    else:
+        resized *= 1023.0 / 255.0
+        np.clip(resized, 0.0, 1023.0, out=resized)
+    np.rint(resized, out=resized)
+    return resized.astype(np.uint16)
+
+
 class FastNV12Enhancer:
     """Zero-copy NHWC uint8-I/O NV12 enhancer overlapping Hexagon NPU Y-SR with CPU UV bicubic.
 
@@ -207,17 +227,24 @@ class FastNV12Enhancer:
             )
         if runtime.io_dtype != "uint8" or runtime.layout != "nhwc":
             raise SRException("FastNV12Enhancer requires an NHWC uint8-I/O runtime.")
+        if runtime.out_dtype not in {"uint8", "uint16"}:
+            raise SRException("FastNV12Enhancer supports uint8 (NV12) or uint16 (yuv420p10le) out.")
         self.info = info
         self.runtime = runtime
         self.plan = plan
         self.scale = runtime.spec.scale
+        self.ten_bit_out = runtime.out_dtype == "uint16"
+        self.limited_range = info.color_range != "pc"
+        self.out_np_dtype = runtime.out_np_dtype
+        elem_bytes = 2 if self.ten_bit_out else 1
         self.in_y_bytes = info.width * info.height
         self.out_width = info.width * self.scale
         self.out_height = info.height * self.scale
-        self.out_y_bytes = self.out_width * self.out_height
+        self.out_y_bytes = self.out_width * self.out_height * elem_bytes
         self.out_uv_width = self.out_width // 2
         self.out_uv_height = self.out_height // 2
-        self.out_uv_bytes = self.out_uv_width * self.out_uv_height * 2
+        self.out_plane_uv_bytes = self.out_uv_width * self.out_uv_height * elem_bytes
+        self.out_uv_bytes = self.out_plane_uv_bytes * 2
         self.expected_in_bytes = info.bytes_for("nv12")
         self._uv_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="npu-sr-uv")
         out_total = self.out_y_bytes + self.out_uv_bytes
@@ -232,7 +259,7 @@ class FastNV12Enhancer:
             self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 1), dtype=np.uint8)
             self._tile_out = np.empty(
                 (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 1),
-                dtype=np.uint8,
+                dtype=self.out_np_dtype,
             )
         else:
             self._padded_y = None
@@ -253,15 +280,31 @@ class FastNV12Enhancer:
         else:
             out_buf = bytearray(self.out_y_bytes + self.out_uv_bytes)
 
-        # Launch U and V bicubic upscaling concurrently on two Oryon cores BEFORE invoking NPU.
-        fut_u = self._uv_pool.submit(
-            _resize_chroma_plane, uv_in[:, :, 0], self.out_uv_width, self.out_uv_height
-        )
-        fut_v = self._uv_pool.submit(
-            _resize_chroma_plane, uv_in[:, :, 1], self.out_uv_width, self.out_uv_height
-        )
+        # Launch U and V Lanczos upscaling concurrently on two Oryon cores BEFORE invoking NPU.
+        if self.ten_bit_out:
+            fut_u = self._uv_pool.submit(
+                _resize_chroma_plane_10bit,
+                uv_in[:, :, 0],
+                self.out_uv_width,
+                self.out_uv_height,
+                self.limited_range,
+            )
+            fut_v = self._uv_pool.submit(
+                _resize_chroma_plane_10bit,
+                uv_in[:, :, 1],
+                self.out_uv_width,
+                self.out_uv_height,
+                self.limited_range,
+            )
+        else:
+            fut_u = self._uv_pool.submit(
+                _resize_chroma_plane, uv_in[:, :, 0], self.out_uv_width, self.out_uv_height
+            )
+            fut_v = self._uv_pool.submit(
+                _resize_chroma_plane, uv_in[:, :, 1], self.out_uv_width, self.out_uv_height
+            )
 
-        y_out = np.frombuffer(out_buf, np.uint8, self.out_y_bytes).reshape(
+        y_out = np.frombuffer(out_buf, self.out_np_dtype, self.out_width * self.out_height).reshape(
             1, self.out_height, self.out_width, 1
         )
         pre_ms = (perf_counter() - started) * 1000
@@ -328,11 +371,25 @@ class FastNV12Enhancer:
         t_post = perf_counter()
         u_hr = fut_u.result()
         v_hr = fut_v.result()
-        uv_out = np.frombuffer(
-            out_buf, np.uint8, self.out_uv_bytes, offset=self.out_y_bytes
-        ).reshape(self.out_uv_height, self.out_uv_width, 2)
-        uv_out[:, :, 0] = u_hr
-        uv_out[:, :, 1] = v_hr
+        if self.ten_bit_out:
+            uv_elems = self.out_uv_width * self.out_uv_height
+            u_out = np.frombuffer(out_buf, np.uint16, uv_elems, offset=self.out_y_bytes).reshape(
+                self.out_uv_height, self.out_uv_width
+            )
+            v_out = np.frombuffer(
+                out_buf,
+                np.uint16,
+                uv_elems,
+                offset=self.out_y_bytes + self.out_plane_uv_bytes,
+            ).reshape(self.out_uv_height, self.out_uv_width)
+            u_out[:] = u_hr
+            v_out[:] = v_hr
+        else:
+            uv_out = np.frombuffer(
+                out_buf, np.uint8, self.out_uv_bytes, offset=self.out_y_bytes
+            ).reshape(self.out_uv_height, self.out_uv_width, 2)
+            uv_out[:, :, 0] = u_hr
+            uv_out[:, :, 1] = v_hr
         chroma_wait_ms = (perf_counter() - t_post) * 1000
 
         timings = {
@@ -366,16 +423,21 @@ class FastRGBVideoEnhancer:
     ) -> None:
         if runtime.io_dtype != "uint8" or runtime.layout != "nhwc":
             raise SRException("FastRGBVideoEnhancer requires an NHWC uint8-I/O runtime.")
+        if runtime.out_dtype not in {"uint8", "uint16"}:
+            raise SRException(
+                "FastRGBVideoEnhancer supports uint8 (rgb24) or uint16 (rgb48le) out."
+            )
         if runtime.spec.color_space != "rgb":
             raise SRException("FastRGBVideoEnhancer requires a native RGB model.")
         self.info = info
         self.runtime = runtime
         self.plan = plan
         self.scale = runtime.spec.scale
+        self.out_np_dtype = runtime.out_np_dtype
         self.out_width = info.width * self.scale
         self.out_height = info.height * self.scale
         self.expected_in_bytes = info.bytes_for("rgb24")
-        self.out_bytes = self.out_width * self.out_height * 3
+        self.out_bytes = self.out_width * self.out_height * 3 * np.dtype(self.out_np_dtype).itemsize
         self._ring = [bytearray(self.out_bytes) for _ in range(ring_size)] if ring_size else None
         self._ring_idx = 0
 
@@ -386,7 +448,7 @@ class FastRGBVideoEnhancer:
             self._tile_in = np.empty((1, plan.tile_height, plan.tile_width, 3), dtype=np.uint8)
             self._tile_out = np.empty(
                 (1, plan.tile_height * self.scale, plan.tile_width * self.scale, 3),
-                dtype=np.uint8,
+                dtype=self.out_np_dtype,
             )
         else:
             self._padded = None
@@ -404,7 +466,9 @@ class FastRGBVideoEnhancer:
             self._ring_idx = (self._ring_idx + 1) % len(self._ring)
         else:
             out_buf = bytearray(self.out_bytes)
-        rgb_out = np.frombuffer(out_buf, np.uint8).reshape(1, self.out_height, self.out_width, 3)
+        rgb_out = np.frombuffer(out_buf, self.out_np_dtype).reshape(
+            1, self.out_height, self.out_width, 3
+        )
 
         if self.plan.full_frame:
             rgb_in = np.frombuffer(raw, np.uint8).reshape(1, info.height, info.width, 3)

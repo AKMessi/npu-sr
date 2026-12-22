@@ -534,9 +534,10 @@ def encode_args(
     scenario: str | None = "camera_record",
 ) -> list[str]:
     color_flags, setparams_tokens = _color_flags(info, hdr_to_sdr=hdr_to_sdr)
-    input_colors = color_flags if pixel_format == "nv12" else []
+    is_yuv_pipe = pixel_format in {"nv12", "yuv420p10le"}
+    input_colors = color_flags if is_yuv_pipe else []
     has_known_color = len(setparams_tokens) > 1 or info.color_range == "pc" or hdr_to_sdr
-    output_colors = color_flags if (pixel_format == "nv12" or has_known_color) else []
+    output_colors = color_flags if (is_yuv_pipe or has_known_color) else []
     args = [
         "-loglevel",
         "verbose",
@@ -577,8 +578,8 @@ def encode_args(
         args += ["-map", "0:v:0", "-an"]
 
     vf_parts: list[str] = []
-    if pixel_format == "rgb24":
-        # Raw RGB24 pipe carries no color metadata; explicitly select the exact target
+    if pixel_format in {"rgb24", "rgb48le"}:
+        # Raw RGB pipe carries no color metadata; explicitly select the exact target
         # YUV color matrix, range, and full-precision Lanczos chroma conversion before
         # tagging with setparams so libswscale never defaults to BT.601/bilinear.
         target_space = "bt709" if hdr_to_sdr else info.color_space

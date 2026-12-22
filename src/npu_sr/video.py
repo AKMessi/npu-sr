@@ -320,6 +320,8 @@ def process_video(
         and preview_spec.color_space == "rgb"
         and preview_spec.input_channels == 3
     )
+    high_bit_out = settings.bit_depth == 10 and not preview_spec.quantized
+    graph_out_bits = 8
     if use_fast_nv12 or use_fast_rgb:
         from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
 
@@ -328,6 +330,7 @@ def process_video(
             graph_cache_root = settings.cache_dir or (
                 Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
             )
+            graph_out_bits = (16 if use_fast_rgb else 10) if high_bit_out else 8
             derived_graph, derived_key = build_nhwc_onnx(
                 model_file,
                 preview_manifest["sha256"],
@@ -337,6 +340,7 @@ def process_video(
                 graph_cache_root,
                 io_dtype="uint8",
                 limited_range=nv12_limited_range if use_fast_nv12 else False,
+                out_bit_depth=graph_out_bits,
             )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
@@ -364,6 +368,7 @@ def process_video(
                 input_shape=in_shape,
                 output_shape=out_shape,
                 io_dtype="uint8",
+                out_dtype="uint16" if graph_out_bits != 8 else "uint8",
                 layout="nhwc",
                 graph_key=derived_key,
             )
@@ -584,6 +589,9 @@ def process_video(
         hardware_scenario = codec_evidence["encode"].get("scenario", "camera_record")
         if hardware_encode and hardware_scenario != "camera_record":
             enc_kwargs["scenario"] = hardware_scenario
+        encode_pixel_format = frame_format
+        if runtime.backend == "npu" and runtime.out_dtype == "uint16":
+            encode_pixel_format = "rgb48le" if frame_format == "rgb24" else "yuv420p10le"
         encoder = PipeProcess(
             ffmpeg,
             encode_args(
@@ -596,7 +604,7 @@ def process_video(
                 settings.audio,
                 settings.bitrate,
                 settings.quality,
-                frame_format,
+                encode_pixel_format,
                 software_av1,
                 **enc_kwargs,
             ),
@@ -751,6 +759,7 @@ def process_video(
             "model_precision": runtime.spec.precision,
             "runtime_layout": runtime.layout,
             "runtime_io_dtype": runtime.io_dtype,
+            "runtime_out_dtype": runtime.out_dtype,
             "tile_core": report_tile_core,
             "tile_halo": report_tile_halo,
             "tile_count_per_frame": tile_count,

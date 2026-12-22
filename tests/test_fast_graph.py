@@ -115,3 +115,52 @@ def test_fast_nv12_tiled_path(tiny_model: Path, tmp_path: Path):
         )
     finally:
         enhancer.close()
+
+
+def test_build_nhwc_onnx_u8_to_u16_ten_bit_yuv_and_rgb48(tiny_model: Path, tmp_path: Path):
+    spec = ModelSpec("espcn-x2", "ESPCN", core=128)
+    derived, key = build_nhwc_onnx(
+        tiny_model,
+        sha256(tiny_model),
+        spec,
+        12,
+        20,
+        tmp_path,
+        io_dtype="uint8",
+        limited_range=True,
+        out_bit_depth=10,
+    )
+    assert derived.is_file() and len(key) == 64
+    model = onnx.load(derived)
+    assert model.graph.input[0].type.tensor_type.elem_type == onnx.TensorProto.UINT8
+    assert model.graph.output[0].type.tensor_type.elem_type == onnx.TensorProto.UINT16
+
+    rt = Runtime(
+        tiny_model,
+        "cpu",
+        override_graph=derived,
+        input_shape=[1, 12, 20, 1],
+        output_shape=[1, 24, 40, 1],
+        io_dtype="uint8",
+        out_dtype="uint16",
+        layout="nhwc",
+    )
+    info = VideoInfo(20, 12, Fraction(30), 1, 30, False, "h264", "tv")
+    plan = plan_nhwc_geometry(20, 12, spec)
+    enhancer = FastNV12Enhancer(info, rt, plan)
+    try:
+        y = np.clip(np.arange(16, 16 + 240, dtype=np.uint8), 16, 235).reshape(12, 20)
+        uv = np.full((6, 10, 2), [128, 160], np.uint8)
+        raw = bytearray(y.tobytes() + uv.tobytes())
+        out, _ = enhancer.process(raw)
+        # yuv420p10le: Y (24*40*2) + U (12*20*2) + V (12*20*2)
+        assert len(out) == (24 * 40 + 12 * 20 * 2) * 2
+        y10 = np.frombuffer(out, np.uint16, 24 * 40).reshape(24, 40)
+        u10 = np.frombuffer(out, np.uint16, 12 * 20, offset=24 * 40 * 2).reshape(12, 20)
+        v10 = np.frombuffer(out, np.uint16, 12 * 20, offset=(24 * 40 + 12 * 20) * 2).reshape(12, 20)
+        expected_y10 = (y.astype(np.uint16) * 4).repeat(2, 0).repeat(2, 1)
+        np.testing.assert_allclose(y10, expected_y10, atol=2)
+        np.testing.assert_array_equal(u10, np.full((12, 20), 512, np.uint16))
+        np.testing.assert_array_equal(v10, np.full((12, 20), 640, np.uint16))
+    finally:
+        enhancer.close()

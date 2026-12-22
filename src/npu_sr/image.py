@@ -327,7 +327,7 @@ def stitch_tile_feathered(
         left_curr = tile_hwc[border : border + kept_h, border - fw : border].astype(np.float32)
         out_hwc[y0 : y0 + kept_h, x0 - fw : x0] = np.rint(
             left_prev * (1.0 - wx) + left_curr * wx
-        ).astype(np.uint8)
+        ).astype(out_hwc.dtype)
     if y0 > 0:
         fh = min(feather, y0, border)
         t_y = np.arange(1, fh + 1, dtype=np.float32) / (fh + 1)
@@ -336,7 +336,7 @@ def stitch_tile_feathered(
         top_curr = tile_hwc[border - fh : border, border : border + kept_w].astype(np.float32)
         out_hwc[y0 - fh : y0, x0 : x0 + kept_w] = np.rint(
             top_prev * (1.0 - wy) + top_curr * wy
-        ).astype(np.uint8)
+        ).astype(out_hwc.dtype)
 
 
 def _run_nhwc_u8_tiles(
