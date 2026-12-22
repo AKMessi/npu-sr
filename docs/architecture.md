@@ -1,17 +1,19 @@
-# Architecture (v3.0)
+# Architecture (v4.0)
 
 ```mermaid
 flowchart TD
-    source[SDR / opt-in HDR, VFR, rotated, multi-stream video] --> decode[FFmpeg D3D11VA hardware decode + BT.709/Lanczos RGB]
-    decode --> ringIn[Zero-copy pre-allocated frame ring / depth-2 queue]
-    ringIn --> split{Model color space}
-    split -->|Luminance NV12| npuY[Hexagon NPU: NHWC uint8->uint8/uint16 Y-SR via cached IoBinding + optional TTA]
+    source[SDR / opt-in HDR, VFR, rotated, legacy AVI/MJPEG, multi-stream video] --> decode[FFmpeg D3D11VA hardware or software decode + BT.709/Lanczos RGB]
+    decode --> mf[Optional 3-frame motion-compensated burst VSR pre-fusion: --multi-frame]
+    mf --> ringIn[Zero-copy pre-allocated frame ring / depth-2 queue]
+    ringIn --> split{Pipeline mode}
+    split -->|Luminance NV12| npuY[Hexagon NPU: NHWC uint8->uint8/uint16 FP16/W8A16/W8A8 Y-SR + optional TTA]
     split -->|Luminance NV12| cpuUV[2-thread Oryon CPU: parallel Lanczos U/V]
-    split -->|Native RGB 2x/4x| npuRGB[Hexagon NPU: NHWC uint8->uint8/uint16 FP16 or INT8 via cached IoBinding + optional TTA]
-    npuY --> ringOut[Pre-allocated output ring / C1 Hann feathered stitch / optional Tukey anti-flicker]
-    cpuUV --> ringOut
-    npuRGB --> ringOut
-    ringOut --> encode[FFmpeg QCOM HW AV1/HEVC/H.264 auto-bitrate or true 10-bit rgb48le/yuv420p10le software]
+    split -->|Single or Chained RGB| npuRGB[Hexagon NPU: Stage 1 -> optional in-RAM Stage 2 FP16/W8A16/W8A8 + optional TTA]
+    npuY --> post[C1 Hann tile feathering + optional Tukey anti-flicker]
+    cpuUV --> post
+    npuRGB --> post
+    post --> face[Optional 100%-NPU YuNet + GFPGANv1.4 face restoration with exposure lock: --face-restore]
+    face --> encode[Single-pass FFmpeg --target/--pillarbox/--color-standard bt709/--audio auto + faststart]
     encode --> validate[Packet/decoded timeline, color tags, audio/sub/chapter audit]
     validate --> output[Atomic enhanced output]
 ```
@@ -25,45 +27,47 @@ only when their executed proofs pass (`Format d3d11 chosen by get_format()` and
 
 | Responsibility | Module |
 |---|---|
-| CLI, 20 presets, and errors | `cli.py`, `errors.py`, `progress.py` |
+| CLI, 26 presets, and errors | `cli.py`, `errors.py`, `progress.py` |
 | Setup, fast WinReg/PDH telemetry, diagnostics | `setup.py`, `install_ffmpeg.py`, `capabilities.py`, `diagnostics.py`, `monitoring.py` |
-| Model registry, pure-NumPy readers/exporters (33 models) | `model.py`, `acquire.py`, `acquire_models.py`, `quicksr.py`, `realesrgan.py`, `sota_models.py`, `weights.py` |
-| NHWC `uint8→uint8/uint16` specialization & HTP opt-3 | `fast_graph.py`, `cache.py` |
+| Model registry, pure-NumPy readers/exporters (41 models) | `model.py`, `acquire.py`, `acquire_models.py`, `quicksr.py`, `realesrgan.py`, `sota_models.py`, `weights.py` |
+| NHWC `uint8→uint8/uint16` specialization & QNN context cache | `fast_graph.py`, `cache.py` |
+| Pure-NumPy QNN HTP W8A16 / W8A8 mixed-precision engine | `quantize.py` |
+| Motion-compensated 3-frame burst VSR pre-fusion | `multiframe.py` |
+| 100%-NPU YuNet + GFPGANv1.4 fidelity-controlled face restoration | `face_restore.py` |
 | Geometric self-ensemble (TTA) & Tukey anti-flicker | `enhance_ops.py` |
 | Windows ML/QNN bootstrap & cached-IoBinding ORT runtime | `qnn.py`, `runtime.py` |
 | Fast NHWC image pipeline & C¹ Hann feathered stitching | `image.py` |
-| FFmpeg media fidelity, BT.709/Lanczos RGB, auto-bitrate, 10-bit | `ffmpeg.py` |
-| Ordered streaming, NV12/RGB zero-copy enhancers | `video.py`, `planar.py`, `stream.py` |
-| Crash-safe resumable video & warm-session batch | `resumable.py`, `batch.py` |
+| FFmpeg media fidelity, `--target`, `--pillarbox`, `--audio auto`, `bt709` | `ffmpeg.py` |
+| Ordered streaming, NV12/RGB & in-memory chained enhancers | `video.py`, `planar.py`, `stream.py` |
+| Crash-safe resumable video (MP4/MKV/AVI/WebM) & warm batch | `resumable.py`, `batch.py` |
 | Timeline validation & resource statistics | `video_validation.py`, `video_stats.py` |
 | Benchmarks and quality evaluation | `benchmark.py`, `suite.py`, `video_benchmark.py`, `video_quality.py`, `quality_gate.py` |
 | Experimental temporal research | `temporal.py`, `temporal_model.py` |
 
-## Zero-Copy NHWC `uint8 → uint8/uint16` Execution & Quality-Ceiling Ops
+## v4.0 Quality & Hardware Ceiling Highlights
 
-On Qualcomm Hexagon HTP, NCHW floating-point tensors incur severe compiler layout
-overhead and force CPU float32 normalization/quantization. `fast_graph.py` specializes
-any verified static ONNX graph into a cached NHWC graph with
-`htp_graph_finalization_optimization_mode=3`:
-
-- **VTCM-aware tiling (`tile_multiple` & `max_full_frame_pixels`):** Full-frame execution
-  up to 1080p→4K for lightweight 2× models, and clean 2×2/large VTCM-friendly tiles with
-  C¹ raised-cosine Hann overlap feathering (`stitch_tile_feathered`) for deep SOTA models
-  (`SAFMN-L`, `RealPLKSR-LN`, `RRDBNet`) so QNN HTP graph finalization never stalls.
-- **Native `uint8 → uint16` HTP Precision:** Opset-21 `QuantizeLinear` outputs `uint16`
-  (`rgb48le` 16-bit RGB or `yuv420p10le` 10-bit Y) directly from Hexagon HTP both for true
-  10-bit archival encoding (`--bit-depth 10`) and for high-precision internal accumulation
-  during `--ensemble 2|4` geometric self-ensemble.
-- **Cached `IoBinding` & Flip-Average TTA:** `Runtime.run_into()` caches up to 32
-  `(in_ptr, out_ptr)` ORT `IoBinding` objects; `NHWCEnsembleRunner` reuses fixed contiguous
-  scratch buffers so 2×/4× flip passes hit cached bindings with zero recompilation or heap
-  churn and exact zero-bias integer rounding (`65535 == 255 * 257`).
-- **Zero-Ghosting Motion-Gated Anti-Flicker (`TemporalStabilizer`):** Computes a 3×3
-  max-dilated LR motion mask, an HR residual guard, and a Tukey biweight that reaches exact
-  `0.0` at the motion threshold plus instant hard scene-cut reset across 8/10/16-bit paths.
-- **Heterogeneous overlap & cold-compile safety:** Lightweight models overlap NPU session
-  init with parallel D3D11VA/MF codec probes for ~515 ms warm startup; heavy SOTA models
-  (`halo >= 12`) serialize hardware codec probes after NPU init so multi-ten-second cold
-  QNN HTP compilation never contends with Windows DXCore/MCDM.
+- **In-Memory Multi-Stage NPU Chaining (`ChainedRGBVideoEnhancer`):** Runs `--stage2-model`
+  directly in RAM from Stage 1's uint8 RGB buffer (e.g., `--preset restore-cinema`:
+  `realesrgan-x2plus → span-ch52-x2`), eliminating intermediate disk transcode/generation loss
+  and pairing with single-pass `--target 1080p|4k`, `--pillarbox`, `--color-standard bt709`,
+  and `--audio auto` (`+faststart`).
+- **Pure-NumPy QNN HTP W8A16 / W8A8 Mixed-Precision (`quantize.py`):** Deterministic 128×128
+  natural-spectrum calibration (`~0.5 s` CPU, cached), per-channel symmetric `INT8` Conv weights,
+  `INT32` QDQ biases, and `UINT16` (`w8a16`) or `UINT8` (`w8a8`) activations wrapped in zero-copy
+  NHWC uint8 I/O. Accelerates SPAN, ClearRealityV1, Real-ESRGAN Compact, EDSR, QuickSRNet, and
+  RealPLKSR-LN by **1.4×–4.8×** strictly on Hexagon HTP while failing closed on unsafe ops/depths.
+- **Motion-Compensated 3-Frame Burst VSR (`multiframe.py`):** Overlaps on the reader thread with
+  NPU execution. Uses 2-level coarse-to-fine block matching, exact parabolic sub-pixel refinement,
+  zero-motion flat-area locking, anti-ringing clamped Catmull-Rom warping, and noise-immune
+  signed 3×3 patch-coherent Tukey biweight gating (**+4.01 dB** real moving-pan PSNR gain, zero
+  ghosting on occlusions and scene cuts).
+- **100%-Hexagon-NPU Face Restoration (`face_restore.py`):** Pure-NumPy Umeyama 5-point similarity
+  alignment + cached strict-NPU YuNet (`3.5 ms` / 280+ FPS) + cached strict-NPU GFPGANv1.4 +
+  low-frequency exposure/color lock + C¹ cosine-feathered face-centric elliptical paste-back +
+  video landmark smoothing. Zero OpenCV and zero PyTorch.
+- **QNN-Native Decomposed GroupNorm (`export_realplksr_gn`):** Decomposes `GroupNorm` into
+  spatially agnostic `Split`/`ReduceMean`/`Sub`/`Mul`/`Sqrt`/`Div`/`Concat` (zero `Reshape`),
+  unlocking 2025 `RealPLKSR-GN` web-photo 4× restoration, 1× neural denoising, and 1× H.264
+  deblocking strictly on Hexagon HTP at any resolution.
 - See [models](models.md), [image pipeline](image-pipeline.md),
   [video pipeline](video-pipeline.md), and [hardware codecs](hardware-codecs.md).

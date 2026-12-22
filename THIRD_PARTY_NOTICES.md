@@ -128,9 +128,34 @@ their model licenses apply independently of this repository's MIT code license.
   `LayerNormalization`, 17x17 partial large-kernel convolutions, `Softplus`+`Tanh`
   Mish activation, and DCR `DepthToSpace`.
 
+## 2025 blind restoration, 1x neural cleanup, and NPU face restoration models (v4.0)
+
+- **ClearRealityV1 (`clear-reality-x4`, `clear-reality-soft-x4`):** Kim2091,
+  [Kim2091/clear-reality](https://github.com/Kim2091/clear-reality) /
+  [OpenModelDB](https://openmodeldb.info/models/4x-ClearRealityV1).
+  License: Apache License 2.0. Changes: exact float64 `Conv3XC` 3-layer
+  reparameterization and static ONNX export with DCR `DepthToSpace`.
+- **Nomos & RealPLKSR-GN Restoration Pack (`nomos-span-x4`, `nomos-esrgan-x2`,
+  `nomos2-esrgan-x4`, `nomos-webphoto-plksr-x4`, `denoise-plksr-x1`,
+  `deh264-plksr-x1`):** Philip Hofmann ([Phips on Hugging Face](https://huggingface.co/Phips),
+  [Phhofm/models](https://github.com/Phhofm/models)).
+  License: Creative Commons Attribution 4.0 (CC BY 4.0). Changes: pure-NumPy
+  safetensors extraction, legacy ESRGAN key remapping, QNN-native `PRelu(0.2)`,
+  and spatially agnostic decomposed GroupNorm (`Split`/`ReduceMean`/`Sqrt`/`Div`/`Concat`,
+  zero `Reshape`) for Hexagon HTP execution.
+- **YuNet Face Detector (`face_detection_yunet_2023mar.onnx`):** OpenCV Zoo,
+  [opencv/opencv_zoo](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet).
+  License: Apache License 2.0. Downloaded on demand only when `--face-restore` is
+  enabled and verified against pinned SHA256.
+- **GFPGANv1.4 Face Restorer (`GFPGANv1.4.onnx`):** Xintao Wang et al.,
+  [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) (CVPR 2021), ONNX
+  mirror [Meeperomi/GFPGANv1.4-onnx](https://huggingface.co/Meeperomi/GFPGANv1.4-onnx).
+  License: Apache License 2.0. Downloaded on demand only when `--face-restore` is
+  enabled and verified against pinned SHA256.
+
 All upstream checkpoints are downloaded on demand and verified against pinned
-SHA256 digests in `src/npu_sr/acquire_models.py`; no weights are committed to
-this repository.
+SHA256 digests in `src/npu_sr/acquire_models.py` and `src/npu_sr/face_restore.py`;
+no weights are committed to this repository.
 
 ## Expanded video corpus
 

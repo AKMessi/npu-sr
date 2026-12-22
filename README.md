@@ -1,16 +1,10 @@
 # npu-sr
 
-> High-throughput, quality-ceiling local image and video super-resolution built for Qualcomm Hexagon NPUs.
+> High-throughput, quality-ceiling local image and video super-resolution, blind restoration, multi-frame VSR, and NPU face restoration built for Qualcomm Hexagon NPUs.
 
 [![CI](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml/badge.svg)](https://github.com/AKMessi/npu-sr/actions/workflows/ci.yml)
 
-**2× and 4× image/video super-resolution, anime & real-world restoration, and denoising
-on Snapdragon X Windows 11 ARM64 laptops.** Pushes Qualcomm Hexagon NPUs from 128–222 FPS
-real-time video all the way to the **33-model SOTA quality ceiling** (CVPRW 2024 SPAN,
-ICCV 2023 SAFMN-L, CVPR 2024 17×17 RealPLKSR-LN, 23-block Real-ESRGAN RRDBNet, and
-AIMET QAT INT8 QuickSRNet-Large) with true 10-bit `uint16` NPU output, geometric
-self-ensemble (`--ensemble 2|4`), zero-ghosting temporal anti-flicker, zero PyTorch
-dependency, and strict zero-fallback proofs.
+**1× neural cleanup, 2×/4× super-resolution, in-memory multi-stage restoration, motion-compensated multi-frame VSR, dynamic W8A16/W8A8 mixed-precision acceleration, and 100%-NPU face restoration on Snapdragon X Windows 11 ARM64 laptops.** Pushes Qualcomm Hexagon NPUs from **128–222 FPS** real-time video all the way to a **41-model SOTA ceiling** (2025 ClearRealityV1, Nomos2, RealPLKSR-GN 1× DeNoise/DeH264, CVPRW 2024 SPAN, ICCV 2023 SAFMN-L, CVPR 2024 17×17 RealPLKSR-LN, 23-block Real-ESRGAN RRDBNet, plus 100%-NPU YuNet + GFPGANv1.4 face restoration) with zero PyTorch/OpenCV dependencies and strict zero-fallback proofs.
 
 ## Visual Comparisons (Live Qualcomm Hexagon NPU Outputs)
 
@@ -27,37 +21,41 @@ Every neural panel below was executed **100% live on Qualcomm Hexagon NPU** with
 
 *Sources: *Tears of Steel* & *Big Buck Bunny*, Blender Foundation ([mango.blender.org](https://mango.blender.org/) / [bigbuckbunny.org](https://www.bigbuckbunny.org/)), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/); UI typography card (MIT). [Reproduction & attribution](examples/README.md).*
 
-## What's New in v3.0 (Measured on Snapdragon X Plus X1P-42-100)
+## What's New in v4.0 (Measured on Snapdragon X Plus X1P-42-100)
 
-All v3.0 benchmarks ran locally on Snapdragon X Plus (`X1P-42-100`, 16 GB RAM,
-**on battery power, Balanced plan**), with strict single-kernel `QNNExecutionProvider`
-proof, D3D11VA hardware decode, and QCOM Media Foundation hardware encode (or true
-10-bit `rgb48le → yuv420p10le` software AV1). Full JSON records and methodology are in
-[benchmarks/v3.0/summary.md](benchmarks/v3.0/summary.md).
+All v4.0 benchmarks ran locally on Snapdragon X Plus (`X1P-42-100`, 16 GB RAM, **on battery power, Balanced plan**) with strict `{"QNNExecutionProvider": 1}` proof (zero CPU fallback). Full measurements live in [benchmarks/v4.0/summary.md](benchmarks/v4.0/summary.md) and [benchmarks/v3.0/summary.md](benchmarks/v3.0/summary.md).
 
-| Benchmark | Prior Baseline | **v3.0.0 Measured** | Gain |
+### 1. Pure-NumPy QNN HTP Mixed-Precision Acceleration (`--precision w8a16|w8a8`)
+
+Zero PyTorch, zero SymPy, zero external calibration images: `quantize.py` runs deterministic 128×128 natural-spectrum calibration (`~0.5 s` CPU, cached forever) and emits per-channel `INT8` weight / `INT32` bias / `UINT16` (`w8a16`) or `UINT8` (`w8a8`) NHWC graphs directly on Hexagon HTP:
+
+| Model (Resolution, NHWC uint8-IO) | FP16 (HTP) | **W8A16 (`--precision w8a16`)** | **W8A8 (`--precision w8a8`)** |
 | --- | ---: | ---: | ---: |
-| 24-Clip Frozen 2× Corpus (`8M` HW AV1, vs Bicubic) | +2.00 dB / 91.16 VMAF (v2.0 `realtime`) | **+2.35 dB / 0.9720 SSIM** (`span-ch52-x2`), **+2.33 dB / 91.31 VMAF / 89.70 NEG** (`quicksrnet-large-rgb-x2`) | **+0.35 dB** PSNR, all-time SSIM/VMAF/NEG highs |
-| 24-Clip Fast 3-ch RGB INT8 (`--preset fast-quality`) | 39.35 dB (`quicksrnet-medium-rgb-x2`) | **39.77 dB / 90.96 VMAF / 89.41 NEG** at **58.8 FPS** (`12.1 ms` NPU) | **+0.42 dB** mean (+13.6 dB on `moving-texture`) |
-| 2× Archival Ceiling (`540p→1080p`, 4 scenes, 10-bit AV1 CRF14 + 2× TTA) | 37.62 dB / 87.84 VMAF (Bicubic `8M` AV1) | **41.59 dB / 0.9834 SSIM / 97.05 VMAF / 94.96 NEG** (`realplksr-ln-x2 --ensemble 2 --bit-depth 10`) | **+3.96 dB PSNR / +9.21 VMAF / +9.24 NEG** |
-| 2× True 10-bit NPU vs 8M 8-bit (`span-ch52-x2`) | 41.11 dB / 95.34 VMAF (8M 8-bit) | **41.41 dB / 96.47 VMAF / 94.71 NEG** (`rgb48le → yuv420p10le`, 4.44 FPS) | **+0.30 dB / +1.14 VMAF** at near-equal FPS |
-| 4× SOTA Ladder (`270p→1080p`, `10M` auto AV1, vs v2.0 `4x`) | 34.85 dB / 82.59 VMAF (`quicksrnet-medium-rgb-x4`) | **35.90 dB / 0.9621 SSIM / 88.12 VMAF / 85.47 NEG** (`--preset 4x-ceiling`) | **+1.04 dB / +5.53 VMAF** vs v2.0 (**+3.14 dB / +30.0 VMAF** vs Bicubic) |
-| 4× Everyday SOTA (`--preset 4x-quality`, `span-ch52-x4`) | 34.85 dB / 82.59 VMAF (v2.0 `4x`) | **35.40 dB / 85.07 VMAF / 83.10 NEG** at **18.0 FPS** (`48.1 ms` NPU) | **+0.54 dB / +2.48 VMAF** at near-realtime 4× |
-| 4K Auto-Bitrate (`1080p→3840×2160`, `--bitrate auto`) | fixed `8M` default | **40M AV1 / 50M HEVC** auto-scaled (`fast-quality` **14.5 FPS**, `ultra` **1.45 FPS**) | Never bitrate-starves 1440p/4K outputs |
-| Verified NPU Model Catalog & Presets | 17 models / 8 presets (v2.0) | **33 verified models / 20 presets** (33/33 strict `QNNExecutionProvider`) | +16 SOTA models, +12 ceiling presets |
+| `span-ch52-x2` (`640×480→1280×960`) | 9.2 FPS (`108.8 ms`) | **14.0 FPS (`1.53×`) — 46.60 dB** (`0.72/255` MAE) | **43.9 FPS (`4.77×`) — 44.69 dB** (`1.09/255` MAE) |
+| `clear-reality-x4` (`320×240→1280×960`) | 49.6 FPS (`20.2 ms`) | **69.2 FPS (`1.39×`) — 40.44 dB** (`1.70/255` MAE) | **175.4 FPS (`3.53×`) — 36.10 dB** (`3.00/255` MAE) |
+| `realesr-general-x4v3` (`320×240→1280×960`) | 30.7 FPS (`32.6 ms`) | **43.4 FPS (`1.41×`) — 44.65 dB** (`1.00/255` MAE) | **63.0 FPS (`2.05×`) — 41.97 dB** (`1.37/255` MAE) |
+| `edsr-base-x2` (`320×240→640×480`) | 43.1 FPS (`23.2 ms`) | **69.9 FPS (`1.62×`) — 59.19 dB** (`0.08/255` MAE) | **167.0 FPS (`3.88×`) — 51.65 dB** (`0.41/255` MAE) |
+| `quicksrnet-large-rgb-x2` (`640×480→1280×960`) | 33.9 FPS (`29.5 ms`) | **56.9 FPS (`1.68×`) — 59.31 dB** (`0.08/255` MAE) | **147.6 FPS (`4.36×`) — 53.78 dB** (`0.27/255` MAE) |
+| `realplksr-ln-x2` (`320×240→640×480`) | 2.8 FPS (`360.7 ms`) | **59.47 dB** (`0.07/255` MAE) | **6.5 FPS (`2.34×`) — 39.59 dB** (`2.05/255` MAE) |
 
-### Key v3.0 Quality & Runtime Upgrades
+### 2. Five Major v4.0 Breakthroughs
 
-- **Precision Pipeline Fixes:** Explicit `BT.709`/`BT.601` + `lanczos+accurate_rnd+full_chroma_int+full_chroma_inp` RGB conversion (fixing FFmpeg's default BT.601/bilinear RGB mismatch for `+23.15 dB` Y roundtrip PSNR), 3-lobe Lanczos chroma upscaling on NV12 & images, and C¹ raised-cosine Hann tile feathering.
-- **True 10-Bit End-to-End NPU Precision:** Native opset-21 `uint8 → uint16` HTP graphs feed `rgb48le` / `yuv420p10le` directly from Hexagon HTP into 10-bit AV1/HEVC encoders with zero intermediate 8-bit quantization.
-- **NPU Geometric Self-Ensemble (`--ensemble 1|2|4`):** Runs 2× (H-flip) or 4× (H+V flip) passes on the same warm cached-`IoBinding` NPU session with internal 16-bit/10-bit integer accumulation and zero recompilation.
-- **Zero-Ghosting Motion-Gated Anti-Flicker (`--temporal-stabilize 0.0..0.5`):** 3×3 max-dilated LR motion mask + HR residual Tukey biweight + instant scene-cut reset damps static SR shimmer while hitting exact `0.0` weight on moving edges and cuts.
-- **Smart Resolution/FPS Bitrate & Archival Encoding:** `--bitrate auto` scales hardware AV1/HEVC/H.264 rates cleanly from 720p to 4K60; `--encode-preset fast|medium|slow` unlocks archival software `libx265`/`libsvtav1` efficiency.
+- **Native In-Memory Chained NPU Pipeline & One-Command Legacy Video Mastery:** `--stage2-model` (plus `--preset restore-cinema`: `realesrgan-x2plus → span-ch52-x2`) passes Stage 1 RGB frames straight into Stage 2 in RAM with zero intermediate disk encode or generation loss. Pairs with `--stage2-precision w8a8` (`4.5 → 6.1 FPS`), `--target 720p|1080p|1440p|4k|WxH`, `--pillarbox`, `--color-standard bt709`, `--audio auto|aac` (`+faststart`), and `.avi`/`.webm` `--resume` support.
+- **8 New 2025 Blind Restoration & 1× Cleanup Models (41 Verified Models / 26 Presets):** `clear-reality-x4` (`--preset restore-fast`), `clear-reality-soft-x4` (`restore-soft`), `nomos-span-x4`, `nomos-esrgan-x2`, `nomos2-esrgan-x4` (`restore-filmic`), `nomos-webphoto-plksr-x4`, `denoise-plksr-x1` (`denoise-pro`), and `deh264-plksr-x1` (`deh264`), powered by QNN-native decomposed GroupNorm (`Split/ReduceMean/Sqrt/Div/Concat`, zero `Reshape`).
+- **Motion-Compensated 3-Frame Burst VSR (`--multi-frame 0.0..1.0`):** Coarse-to-fine block matching + exact parabolic sub-pixel refinement + anti-ringing Catmull-Rom warping + signed 3×3 patch-coherent Tukey occlusion gating overlaps on the reader thread ahead of all 41 NPU models (**+4.01 dB PSNR gain** on real noisy panning footage, exact zero ghosting on occlusions and scene cuts).
+- **100%-Hexagon-NPU Fidelity-Controlled Face Restoration (`--face-restore 0.0..1.0`):** Zero-OpenCV, zero-PyTorch pipeline running strict-NPU `YuNet` (`3.5 ms` / 280+ FPS) + Umeyama 5-point similarity alignment + strict-NPU `GFPGANv1.4` (cached QNN context) + low-frequency exposure/color lock + C¹ cosine-feathered elliptical ROI blending + video landmark smoothing.
+- **v3.0 SOTA Foundation Preserved:** True 10-bit `uint16` NPU precision (`41.59 dB / 97.05 VMAF` 2× archival ceiling, `35.90 dB / 88.12 VMAF` 4× ceiling), `--ensemble 2|4` geometric TTA, `--temporal-stabilize`, BT.709/Lanczos RGB fidelity, smart `--bitrate auto`, and C¹ Hann tile feathering.
 
 ## Historical Comparisons & Benchmarks
 
 <details>
-<summary>Expand earlier v0.1–v0.5 test card and motion crop previews</summary>
+<summary>Expand earlier v0.1–v3.0 test card, motion crop previews, and v3.0 benchmark table</summary>
+
+| Benchmark (v3.0, Snapdragon X Plus) | Baseline | **Measured** | Gain |
+| --- | ---: | ---: | ---: |
+| 24-Clip Frozen 2× Corpus (`8M` HW AV1) | +2.00 dB (v2.0 `realtime`) | **+2.35 dB / 0.9720 SSIM** (`span-ch52-x2`), **91.31 VMAF** (`quicksrnet-large-rgb-x2`) | All-time corpus records |
+| 2× Archival Ceiling (`realplksr-ln-x2` 2× TTA, 10-bit AV1 CRF14) | 37.62 dB / 87.84 VMAF (Bicubic) | **41.59 dB / 0.9834 SSIM / 97.05 VMAF** | **+3.96 dB / +9.21 VMAF** |
+| 4× SOTA Ceiling (`realplksr-ln-x4` 4× TTA, 10M auto AV1) | 34.85 dB / 82.59 VMAF (v2.0 `4x`) | **35.90 dB / 0.9621 SSIM / 88.12 VMAF** | **+1.04 dB / +5.53 VMAF** vs v2.0 |
 
 | Input | Bicubic 2× | ESPCN 2×, QNN NPU |
 | --- | --- | --- |
@@ -73,13 +71,10 @@ Source: *Tears of Steel*, Blender Foundation / [mango.blender.org](https://mango
 
 </details>
 
-Historical benchmark reports:
-[v0.1](benchmarks/snapdragon-x-plus.json) · [v0.2](benchmarks/v0.2/summary.md) ·
-[v0.3](benchmarks/v0.3/summary.md) · [v0.4](benchmarks/v0.4/summary.md) ·
-[v0.5](benchmarks/v0.5/summary.md) · [v0.6](benchmarks/v0.6/summary.md) ·
-[v0.8](benchmarks/v0.8/summary.md) · [v0.9](benchmarks/v0.9/summary.md) ·
+Benchmark reports:
+[v0.1](benchmarks/snapdragon-x-plus.json) · [v0.5](benchmarks/v0.5/summary.md) ·
 [v1.0](benchmarks/v1.0/summary.md) · [v2.0](benchmarks/v2.0/summary.md) ·
-**[v3.0](benchmarks/v3.0/summary.md)**.
+[v3.0](benchmarks/v3.0/summary.md) · **[v4.0](benchmarks/v4.0/summary.md)**.
 
 ## Hardware and Prerequisites
 
@@ -102,77 +97,73 @@ npu-sr setup --download-ffmpeg
 npu-sr doctor
 ```
 
-### Video Upscaling & Quality-Ceiling Presets
+### Video Upscaling, Blind Restoration & v4.0 Ceiling Commands
 
 ```powershell
 # Default fastest 2x NV12 video (~128 FPS 540p->1080p, ~33 FPS 1080p->4K)
 npu-sr video input.mp4 -o enhanced.mp4
 
-# Fast high-quality 3-ch INT8 RGB (59 FPS 1080p, 14.5 FPS 4K @ auto 40-50M!)
-npu-sr video input.mp4 -o enhanced.mp4 --preset fast-quality
+# Realtime CVPRW 2024 SPAN 2x via pure-NumPy W8A8 INT8 (4.77x faster @ 44.7 dB!)
+npu-sr video input.mp4 -o span_fast.mp4 --preset ultra --precision w8a8
 
-# CVPRW 2024 1st-Place SPAN 2x (new 24-clip PSNR/SSIM record!)
-npu-sr video input.mp4 -o enhanced.mp4 --preset ultra
+# One-command old 240p/480p family AVI/camcorder -> 1080p cinema restoration (in-RAM 2-stage + BT.709 + AAC)
+npu-sr video old_tape.avi -o restored_1080p.mp4 --preset restore-cinema --stage2-precision w8a8 --multi-frame 0.5 --face-restore 0.55 --target 1080p --audio auto --color-standard bt709 --allow-vfr
+
+# Realtime 2025 ClearRealityV1 4x blind restoration (~46 FPS FP16, faster with W8A16/W8A8!)
+npu-sr video old_clip.mp4 -o clean_1080p.mp4 --preset restore-fast --precision w8a16 --target 1080p --audio auto
+
+# 2025 filmic restoration, 1x neural denoise, and 1x H.264 deblocking
+npu-sr video grainy.mp4 -o filmic_4x.mp4 --preset restore-filmic --multi-frame 0.6 --temporal-stabilize 0.25
+npu-sr video noisy.mp4  -o denoised.mp4  --preset denoise-pro --multi-frame 0.5
+npu-sr video blocky.mp4 -o deblocked.mp4 --preset deh264
 
 # Absolute 2x archival ceiling: RealPLKSR-LN (17x17 PLK) + 2x self-ensemble + true 10-bit AV1
 npu-sr video input.mp4 -o master.mkv --preset ceiling --bit-depth 10 --encode software --codec av1 --quality 14 --encode-preset medium
 
-# 4x SOTA ladder (270p->1080p): fast INT8 -> 18 FPS SPAN -> SAFMN-L -> RealPLKSR-LN + 4x TTA
-npu-sr video lowres.mp4 -o hd_fast.mp4    --preset 4x-fast
-npu-sr video lowres.mp4 -o hd_span.mp4    --preset 4x-quality
-npu-sr video lowres.mp4 -o hd_safmn.mp4   --preset 4x-ultra
-npu-sr video lowres.mp4 -o hd_ceiling.mp4 --preset 4x-ceiling
-
-# Anime & real-world compression restoration (with optional DNI denoise & zero-ghosting anti-flicker)
-npu-sr video anime.mp4 -o anime_2x.mp4 --preset anime-2x
-npu-sr video anime.mp4 -o anime_4x.mp4 --preset anime-pro
-npu-sr video noisy.mp4 -o clean_2x.mp4 --preset restore-2x --temporal-stabilize 0.25
-npu-sr video noisy.mp4 -o clean_4x.mp4 --preset restore-pro --denoise-strength 0.5 --temporal-stabilize 0.25
-
-# Real-world opt-in handling & crash-safe resumable processing
-npu-sr video phone.mp4 -o fixed.mp4 --auto-rotate --allow-vfr --bitrate auto
-npu-sr video hdr10.mkv -o sdr.mp4 --hdr-to-sdr --preset ultra
-npu-sr video long_film.mp4 -o film_4k.mp4 --preset fast-quality --resume --segment-seconds 60
+# Crash-safe resumable processing (supports MP4, MKV, AVI, WebM)
+npu-sr video long_film.avi -o film_1080p.mp4 --preset restore-cinema --target 1080p --audio auto --resume --segment-seconds 60
 ```
 
-### Images & Warm-Session Batch Mode
+### Images, 1× Denoise/Deblock & Warm-Session Batch Mode
 
 ```powershell
-# List all 33 verified models (zero PyTorch dependency; pure-NumPy SHA256-verified exporters)
+# List all 41 verified models (zero PyTorch/OpenCV dependency)
 npu-sr models list
-npu-sr models download span-ch52-x4
-npu-sr models download realplksr-ln-x4
 
-# Single image at the quality ceiling with 4x geometric self-ensemble (16-bit internal NPU accumulation)
-npu-sr upscale photo.png -o photo_4x.png --model realplksr-ln-x4 --ensemble 4 --device npu
+# Single photo 4x blind restoration + 100%-NPU fidelity-controlled face restoration
+npu-sr upscale old_photo.jpg -o restored.png --model clear-reality-x4 --face-restore 0.6 --device npu
 
-# 4x photo restoration with 23-block RRDBNet + adjustable DNI denoise blend (0.0 to 1.0)
-npu-sr upscale noisy.jpg -o restored.png --model realesrgan-x4plus --denoise-strength 0.5 --device npu
+# Ultra-fast W8A16 / W8A8 NPU photo upscaling
+npu-sr upscale photo.png -o photo_2x.png --model span-ch52-x2 --precision w8a16 --device npu
 
-# Batch upscale a folder keeping warm NPU sessions alive (~10.4 4K photos/sec with INT8)
-npu-sr batch ./photos -o ./photos_4k --recursive --skip-existing --model quicksrnet-large-rgb-x2-int8 --device npu
+# 1x neural photo denoising or H.264/compression cleanup
+npu-sr denoise grainy.png -o clean.png --model denoise-plksr-x1 --device npu
+
+# Batch folder upscale with warm NPU sessions + optional NPU face restoration
+npu-sr batch ./photos -o ./photos_4k --recursive --skip-existing --model clear-reality-x4 --precision w8a16 --face-restore 0.5 --device npu
 ```
 
 ## Architecture & Strict Execution Proofs
 
 ```mermaid
 flowchart TD
-    V[Compressed video] --> D[FFmpeg D3D11VA hardware decode + BT.709/Lanczos RGB]
-    D --> R[Pre-allocated frame ring / depth-2 queue]
-    R --> N[Hexagon NPU: NHWC uint8->uint8/uint16 FP16 or INT8 via cached IoBinding + optional 2x/4x TTA]
+    V[Compressed / legacy video] --> D[FFmpeg D3D11VA HW or SW decode + BT.709/Lanczos RGB]
+    D --> MF[Optional 3-frame motion-compensated burst VSR: --multi-frame]
+    MF --> R[Pre-allocated frame ring / depth-2 queue]
+    R --> N[Hexagon NPU: Single or in-RAM Chained Stage 1->2 FP16/W8A16/W8A8 + optional TTA]
     R --> C[2-thread Oryon CPU: parallel Lanczos chroma on NV12]
-    N --> S[C1 Hann tile feathering + optional Tukey motion-gated anti-flicker]
-    S --> E[FFmpeg QCOM HW AV1/HEVC/H.264 auto-bitrate or true 10-bit rgb48le/yuv420p10le software]
+    N --> S[C1 Hann tile feathering + Tukey anti-flicker + optional 100%-NPU YuNet/GFPGANv1.4 face restore]
+    S --> E[Single-pass FFmpeg --target/--pillarbox/--color-standard bt709/--audio auto or 10-bit software]
     C --> E
     E --> O[Validated atomic output with preserved color, audio, subs & chapters]
 ```
 
 - **Zero silent fallbacks:** `--device npu` disables ORT CPU fallback
   (`session.disable_cpu_ep_fallback=1`) and verifies exclusively
-  `QNNExecutionProvider` executed kernels on every load (including context cache hits).
+  `QNNExecutionProvider` executed kernels on every load (including context cache hits
+  and face restoration sessions).
 - **Real-time telemetry:** Native Windows `pdh.dll` counters report live NPU, hardware
-  Decode, and Encode percentages alongside FPS, ETA, and working-set RAM in `<1 ms`
-  with zero subprocess overhead.
+  Decode, and Encode percentages alongside FPS, ETA, and working-set RAM in `<1 ms`.
 - **Full documentation:** [Architecture](docs/architecture.md) · [Models](docs/models.md) ·
   [QNN](docs/qnn.md) · [Video Pipeline](docs/video-pipeline.md) ·
   [Image Pipeline](docs/image-pipeline.md) · [Hardware Codecs](docs/hardware-codecs.md) ·
@@ -184,8 +175,8 @@ flowchart TD
 
 Original code is [MIT](LICENSE). Upstream model weights retain their respective
 licenses (Qualcomm AIMET QuickSRNet & Real-ESRGAN: **BSD-3-Clause**;
-SPAN / EDSR-Base / SAFMN-L / ESPCN / FSRCNN / LapSRN: **Apache-2.0**;
-RealPLKSR-LN / KAIR DnCNN: **MIT**; 2xNomosUni SPAN: **CC-BY-4.0**). No model weights
+SPAN / ClearRealityV1 / EDSR-Base / SAFMN-L / YuNet / GFPGANv1.4 / ESPCN / FSRCNN / LapSRN: **Apache-2.0**;
+RealPLKSR-LN / KAIR DnCNN: **MIT**; Nomos / Phhofm RealPLKSR-GN pack: **CC-BY-4.0**). No model weights
 or vendor binaries are distributed in this repository. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), [CONTRIBUTING.md](CONTRIBUTING.md),
 and [SECURITY.md](SECURITY.md).

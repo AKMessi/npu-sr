@@ -1,5 +1,54 @@
 # Changelog
 
+## 4.0.0 — 2026-12-23
+
+### Maximum NPU Quality, Mixed-Precision Acceleration, Multi-Frame VSR & Face Restoration
+- **Pure-NumPy QNN HTP Mixed-Precision Quantization (`--precision fp16|w8a16|w8a8`, `--stage2-precision`):**
+  - Added `src/npu_sr/quantize.py`: deterministic 6-image 128×128 natural-spectrum calibration
+    (`~0.5 s` CPU, cached forever, zero PyTorch, zero external files), per-channel symmetric
+    `INT8` Conv weights, `INT32` QDQ biases, and `UINT16` (`w8a16`) or `UINT8` (`w8a8`)
+    activations wrapped in zero-copy NHWC uint8→uint8/uint16 I/O, executing 100% strictly on
+    Qualcomm Hexagon HTP (`enable_htp_fp16_precision=0`).
+  - Live Snapdragon X Plus throughput & fidelity vs FP16:
+    - `span-ch52-x2` (`640×480→1280×960`): **W8A16 14.0 FPS (`1.53×`, 46.60 dB)** · **W8A8 43.9 FPS (`4.77×`, 44.69 dB)**
+    - `clear-reality-x4` (`320×240→1280×960`): **W8A16 69.2 FPS (`1.39×`, 40.44 dB)** · **W8A8 175.4 FPS (`3.53×`, 36.10 dB)**
+    - `realesr-general-x4v3` (`320×240→1280×960`): **W8A16 43.4 FPS (`1.41×`, 44.65 dB)** · **W8A8 63.0 FPS (`2.05×`, 41.97 dB)**
+    - `edsr-base-x2` (`320×240→640×480`): **W8A16 69.9 FPS (`1.62×`, 59.19 dB)** · **W8A8 167.0 FPS (`3.88×`, 51.65 dB)**
+    - `quicksrnet-large-rgb-x2` (`640×480→1280×960`): **W8A16 56.9 FPS (`1.68×`, 59.31 dB)** · **W8A8 147.6 FPS (`4.36×`, 53.78 dB)**
+    - `realplksr-ln-x2` (`320×240→640×480`): **W8A16 59.47 dB** · **W8A8 6.5 FPS (`2.34×`, 39.59 dB)**
+  - Fail-closed safety guards reject unsupported ops (`Erf`/`Softplus`) and deep 23-block
+    RRDBNets (>150 Convs) cleanly instead of allowing QNN accumulator brightness drift.
+- **Native In-Memory Chained NPU Pipeline (`--stage2-model`), Exact Output Sizing & Legacy Media Mastery:**
+  - Added `ChainedRGBVideoEnhancer` (`src/npu_sr/planar.py`) passing Stage 1 uint8 RGB directly
+    into Stage 2 in RAM with zero intermediate disk transcode/generation loss, plus the new
+    `--preset restore-cinema` (`realesrgan-x2plus → span-ch52-x2`).
+  - Added `--target 720p|1080p|1440p|4k|WxH`, `--pillarbox`, `--color-standard bt709`,
+    `--audio auto|aac` (auto-transcoding legacy PCM/mu-law AVI audio to 192k AAC for MP4 with
+    `+faststart`), and Matroska-based `--resume` segmentation for `.avi`/`.webm` sources.
+  - Fixed Matroska stream duration parsing when camera audio tracks exceed video duration, and
+    added fail-fast packet timeline preflight before cold QNN compilation for heavy models.
+- **8 New Verified 2025 Blind Restoration & 1× Neural Cleanup Models (41 Models / 26 Presets Total):**
+  - Added `clear-reality-x4` (`--preset restore-fast`), `clear-reality-soft-x4` (`--preset restore-soft`),
+    `nomos-span-x4`, `nomos-esrgan-x2`, `nomos2-esrgan-x4` (`--preset restore-filmic`),
+    `nomos-webphoto-plksr-x4`, `denoise-plksr-x1` (`--preset denoise-pro`), and `deh264-plksr-x1`
+    (`--preset deh264`).
+  - Implemented QNN-native spatially agnostic GroupNorm decomposition (`export_realplksr_gn`:
+    `Split` + per-group `ReduceMean/Sub/Mul/Sqrt/Div` + `Concat`, zero `Reshape`) and legacy
+    ESRGAN safetensors key remapping. All 8 new models verified live with strict
+    `{"QNNExecutionProvider": 1}`.
+- **Motion-Compensated 3-Frame Burst VSR Pre-Fusion (`--multi-frame 0.0..1.0`):**
+  - Added `src/npu_sr/multiframe.py`: 2-level coarse-to-fine block motion estimation with exact
+    parabolic sub-pixel refinement, zero-motion flat-area lock, anti-ringing clamped Catmull-Rom
+    warping, and noise-immune signed 3×3 patch-coherent Tukey biweight occlusion gating with
+    hard scene-cut reset. Works across both RGB24 and NV12 for all 41 models, delivering
+    **+4.01 dB PSNR gain** on real noisy panning footage while overlapping on the reader thread.
+- **100%-Hexagon-NPU Fidelity-Controlled Face Restoration (`--face-restore 0.0..1.0`):**
+  - Added `src/npu_sr/face_restore.py`: zero-OpenCV, zero-PyTorch pipeline combining strict-NPU
+    `YuNet` (`640×640`, `3.5 ms` / 280+ FPS) + pure-NumPy Umeyama 5-point similarity alignment +
+    strict-NPU `GFPGANv1.4` (`512×512`, cached QNN context) + low-frequency exposure/color lock +
+    C¹ cosine-feathered elliptical ROI paste-back + video landmark smoothing across `upscale`,
+    `denoise`, `video`, and `batch`.
+
 ## 3.0.0 — 2026-12-22
 
 ### Quality Ceiling on Qualcomm Hexagon NPU
