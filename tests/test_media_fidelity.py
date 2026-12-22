@@ -464,3 +464,37 @@ def test_npu_true_ten_bit_u16_output_end_to_end(tmp_path: Path, model: str, fram
     assert rep["output"]["pix_fmt"] == "yuv420p10le"
     assert rep["output"]["color_space"] == "bt709"
     assert rep["execution_evidence"]["executed_kernel_counts"] == {"QNNExecutionProvider": 1}
+
+
+def test_mkv_output_with_longer_copied_audio_passes_duration_validation(tmp_path: Path):
+    """Matroska container duration reflects the longest stream (audio); video stream duration
+    must come from the video stream's DURATION tag so longer camera audio does not reject a
+    valid MKV output."""
+    ff = _require_ffmpeg_and_model()
+    src = tmp_path / "longer_audio.avi"
+    out = tmp_path / "restored.mkv"
+    run_tool(
+        [
+            str(ff),
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=30000/1001:duration=0.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=11025:duration=1.0",
+            "-c:v",
+            "mjpeg",
+            "-c:a",
+            "pcm_mulaw",
+            str(src),
+        ]
+    )
+    rep = process_video(src, out, _base_cpu(ff, codec="hevc", bit_depth=10, audio="copy"))
+    assert out.is_file()
+    assert rep["output"]["audio"] is True
+    assert rep["output"]["audio_codec"] == "pcm_mulaw"
+    assert abs(rep["output"]["duration_seconds"] - rep["frames_processed"] / (30000 / 1001)) < 0.05

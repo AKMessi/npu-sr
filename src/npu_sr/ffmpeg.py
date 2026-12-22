@@ -185,6 +185,36 @@ def _extract_rotation(video: dict) -> int:
     return 0
 
 
+def _parse_tag_duration(value: object) -> float | None:
+    """Parse an HH:MM:SS(.frac) Matroska stream DURATION tag into seconds."""
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"(\d+):(\d+):(\d+(?:\.\d+)?)", value.strip())
+    if not match:
+        return None
+    hours, minutes, seconds = int(match.group(1)), int(match.group(2)), float(match.group(3))
+    total = hours * 3600 + minutes * 60 + seconds
+    return total if math.isfinite(total) and total > 0 else None
+
+
+def _stream_duration(video: dict, fmt: dict) -> float:
+    """Resolve video stream duration without letting a longer MKV audio track mask it."""
+    raw = video.get("duration")
+    if raw is not None and raw != "N/A":
+        return float(raw)
+    tags = video.get("tags")
+    if isinstance(tags, dict):
+        for key, value in tags.items():
+            if isinstance(key, str) and key.lower() == "duration":
+                if (parsed := _parse_tag_duration(value)) is not None:
+                    return parsed
+        for key, value in tags.items():
+            if isinstance(key, str) and key.lower().startswith("duration-"):
+                if (parsed := _parse_tag_duration(value)) is not None:
+                    return parsed
+    return float(fmt.get("duration", 0))
+
+
 def probe(
     path: Path,
     ffmpeg: Path,
@@ -217,7 +247,7 @@ def probe(
         video = next(s for s in streams if s["codec_type"] == "video")
         fps = Fraction(video["avg_frame_rate"])
         nominal = Fraction(video["r_frame_rate"])
-        duration = float(video.get("duration", data["format"].get("duration", 0)))
+        duration = _stream_duration(video, data["format"])
         width, height = int(video["width"]), int(video["height"])
         format_start = float(data["format"].get("start_time", 0))
         video_start = float(video.get("start_time", format_start))

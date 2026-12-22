@@ -113,8 +113,8 @@ def inspect_timeline(source: Path, ffmpeg: Path, info: VideoInfo, full: bool = F
                 raise SRException("Video packet inspection failed or timed out.")
         except (SRException, subprocess.TimeoutExpired) as exc:
             raise SRException(
-                "Packet timeline validation failed. Try --verify-full for a decoded-frame "
-                "audit; VFR or corrupt streams still cannot be processed. " + str(exc)
+                "Packet timeline validation failed. Pass --allow-vfr to normalize variable or "
+                "gapped timestamps to CFR, or --verify-full for a decoded-frame audit. " + str(exc)
             ) from exc
         finally:
             timer.cancel()

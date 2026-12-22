@@ -528,11 +528,14 @@ def process_video(
 
     # Heavy SOTA models (halo >= 12) can spend >30s in cold QNN HTP graph finalization,
     # which contends with Windows DXCore/MCDM during concurrent D3D11VA/MF probes.
-    # Overlap codec probes with lightweight models for sub-second startup; serialize
-    # hardware codec probes after NPU init for heavy models.
+    # For heavy models, run fast packet timeline inspection first so VFR/corrupt inputs
+    # fail in ~0.1s instead of after a 30-60s cold QNN compile, and serialize hardware
+    # codec probes after NPU init.
     defer_codec_probe = preview_spec.halo >= 12 and settings.device != "cpu"
+    preflight_timeline = defer_codec_probe and not settings.verify_full
+    input_validation = _inspect_input() if preflight_timeline else None
     with ThreadPoolExecutor(max_workers=3) as init_pool:
-        timeline_future = init_pool.submit(_inspect_input)
+        timeline_future = None if preflight_timeline else init_pool.submit(_inspect_input)
         codec_future = (
             None
             if defer_codec_probe
@@ -542,7 +545,9 @@ def process_video(
         )
         version_future = init_pool.submit(_ffmpeg_version)
         runtime = _init_runtime()
-        input_validation = timeline_future.result()
+        if timeline_future is not None:
+            input_validation = timeline_future.result()
+        assert input_validation is not None
         version = version_future.result()
         if codec_future is not None:
             hardware_decode, hardware_encode, codec_evidence = codec_future.result()

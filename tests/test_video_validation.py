@@ -220,3 +220,44 @@ def test_inspection_failure_and_cancellation_close_child_and_pipes(tmp_path, mon
         inspect_timeline(tmp_path / "input.mp4", ffmpeg, info())
     assert child.poll() is not None and child.stdout.closed and child.stderr.closed
     assert timers[0].cancelled
+
+
+def test_packet_timeline_failure_hints_allow_vfr(tmp_path, monkeypatch):
+    import io
+
+    class Child:
+        stdout = io.BytesIO(b"".join([line(0), line(2 / 30)]))
+        stderr = io.BytesIO(b"")
+        code = None
+
+        def poll(self):
+            return self.code
+
+        def kill(self):
+            self.code = -9
+
+        def wait(self, timeout):
+            if self.code is None:
+                self.code = 0
+            return self.code
+
+    monkeypatch.setattr("npu_sr.video_validation.subprocess.Popen", lambda *a, **kw: Child())
+    ffmpeg = tmp_path / "ffmpeg"
+    ffmpeg.with_name("ffprobe.exe" if __import__("os").name == "nt" else "ffprobe").touch()
+    with pytest.raises(SRException, match="--allow-vfr"):
+        inspect_timeline(tmp_path / "input.mp4", ffmpeg, info())
+
+
+def test_stream_duration_prefers_video_stream_and_mkv_tag_over_longer_container():
+    from npu_sr.ffmpeg import _stream_duration
+
+    fmt = {"duration": "10.500000"}
+    assert _stream_duration({"duration": "10.043367"}, fmt) == pytest.approx(10.043367)
+    assert _stream_duration({"tags": {"DURATION": "00:00:10.043000000"}}, fmt) == pytest.approx(
+        10.043
+    )
+    assert _stream_duration({"tags": {"DURATION-eng": "01:02:03.500000000"}}, fmt) == pytest.approx(
+        3723.5
+    )
+    assert _stream_duration({"tags": {"DURATION": "not-a-time"}}, fmt) == pytest.approx(10.5)
+    assert _stream_duration({}, fmt) == pytest.approx(10.5)
