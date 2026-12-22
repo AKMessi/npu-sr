@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from .enhance_ops import NHWCEnsembleRunner, run_nchw_ensemble, validate_ensemble
 from .errors import SRException
 from .fast_graph import TilePlan
 from .model import MODELS, ModelSpec, manifest_spec, validate_model
@@ -172,7 +173,10 @@ def infer_y(
     runtime: "Runtime",
     timings: dict[str, float] | None = None,
     output: np.ndarray | None = None,
+    *,
+    ensemble: int = 1,
 ) -> tuple[np.ndarray, float]:
+    validate_ensemble(ensemble)
     width, height = image.size
     core, scale = image.spec.core, image.spec.scale
     if hasattr(runtime, "spec") and runtime.spec != image.spec:
@@ -192,7 +196,7 @@ def infer_y(
             break
         extraction_seconds += perf_counter() - started
         started = perf_counter()
-        tile = runtime.run(tensor)[0, 0]
+        tile = run_nchw_ensemble(runtime, tensor, ensemble)[0, 0]
         inference_seconds += perf_counter() - started
         started = perf_counter()
         kept_w = min(core, width - left) * scale
@@ -244,11 +248,13 @@ def create_image_runtime(
     verbose: bool = False,
     cache_dir: Path | None = None,
     performance_mode: str = "burst",
+    ensemble: int = 1,
 ) -> tuple["Runtime", TilePlan | None]:
     """Build an NHWC uint8-I/O Runtime for NPU image inference, falling back cleanly if needed."""
     from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
     from .runtime import Runtime
 
+    validate_ensemble(ensemble)
     manifest = validate_model(model_file)
     spec = manifest_spec(manifest)
     if spec.input_channels not in {1, 3}:
@@ -265,6 +271,11 @@ def create_image_runtime(
         graph_cache_root = effective_cache or (
             Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
         )
+        out_bits = (
+            (16 if spec.color_space == "rgb" else 10)
+            if (ensemble > 1 and not spec.quantized)
+            else 8
+        )
         derived_graph, derived_key = build_nhwc_onnx(
             model_file,
             manifest["sha256"],
@@ -274,6 +285,7 @@ def create_image_runtime(
             graph_cache_root,
             io_dtype="uint8",
             limited_range=False,
+            out_bit_depth=out_bits,
         )
         in_shape = [1, plan.tile_height, plan.tile_width, spec.input_channels]
         out_shape = [
@@ -292,6 +304,7 @@ def create_image_runtime(
             input_shape=in_shape,
             output_shape=out_shape,
             io_dtype="uint8",
+            out_dtype="uint16" if out_bits != 8 else "uint8",
             layout="nhwc",
             graph_key=derived_key,
         )
@@ -344,12 +357,24 @@ def _run_nhwc_u8_tiles(
     runtime: "Runtime",
     plan: TilePlan,
     timings: dict[str, float],
+    *,
+    ensemble: int = 1,
 ) -> np.ndarray:
     """Execute full-frame or edge-padded NHWC uint8 inference directly into an output array."""
     height, width, channels = src_hwc.shape
     scale = runtime.spec.scale
     out_channels = runtime.spec.out_channels
     out_hwc = np.empty((height * scale, width * scale, out_channels), dtype=np.uint8)
+    graph_out_bits = (
+        (16 if runtime.spec.color_space == "rgb" else 10) if runtime.out_dtype == "uint16" else 8
+    )
+    runner = NHWCEnsembleRunner(
+        runtime,
+        ensemble=ensemble,
+        target_dtype=np.uint8,
+        graph_out_bits=graph_out_bits,
+        limited_range=False,
+    )
     if plan.full_frame:
         if plan.tile_height != height or plan.tile_width != width:
             padded_in = np.pad(
@@ -363,7 +388,7 @@ def _run_nhwc_u8_tiles(
                 dtype=np.uint8,
             )
             t0 = perf_counter()
-            runtime.run_into(in_view, pad_out)
+            runner.run(in_view, pad_out)
             timings["tile_extraction_ms"] = 0.0
             timings["inference_ms"] = (perf_counter() - t0) * 1000
             timings["stitching_ms"] = 0.0
@@ -372,7 +397,7 @@ def _run_nhwc_u8_tiles(
         in_view = np.ascontiguousarray(src_hwc).reshape(1, height, width, channels)
         out_view = out_hwc.reshape(1, height * scale, width * scale, out_channels)
         t0 = perf_counter()
-        runtime.run_into(in_view, out_view)
+        runner.run(in_view, out_view)
         timings["tile_extraction_ms"] = 0.0
         timings["inference_ms"] = (perf_counter() - t0) * 1000
         timings["stitching_ms"] = 0.0
@@ -395,7 +420,7 @@ def _run_nhwc_u8_tiles(
             tile_in[0] = padded[top : top + plan.tile_height, left : left + plan.tile_width]
             ext_s += perf_counter() - t0
             t0 = perf_counter()
-            runtime.run_into(tile_in, tile_out)
+            runner.run(tile_in, tile_out)
             inf_s += perf_counter() - t0
             t0 = perf_counter()
             kept_h = min(plan.core_height, height - top) * scale
@@ -418,7 +443,7 @@ def _run_nhwc_u8_tiles(
 
 
 def _enhance_rgb_float(
-    rgb: Image.Image, runtime: "Runtime", timings: dict[str, float]
+    rgb: Image.Image, runtime: "Runtime", timings: dict[str, float], *, ensemble: int = 1
 ) -> Image.Image:
     """NCHW float32 tiled RGB inference for CPU/GPU backends."""
     spec = runtime.spec
@@ -442,7 +467,7 @@ def _enhance_rgb_float(
             tile_buf[0] = padded[:, top : top + tile_h, left : left + tile_w]
             ext_s += perf_counter() - t1
             t1 = perf_counter()
-            tile = runtime.run(tile_buf)[0]
+            tile = run_nchw_ensemble(runtime, tile_buf, ensemble)[0]
             inf_s += perf_counter() - t1
             t1 = perf_counter()
             kept_h = min(spec.height, height - top) * scale
@@ -473,11 +498,13 @@ def enhance_image(
     *,
     fast_plan: TilePlan | None = None,
     timings: dict[str, float] | None = None,
+    ensemble: int = 1,
 ) -> tuple[Image.Image, int]:
     """Enhance a PIL image using the fastest verified path for its model and backend.
 
     Returns (enhanced_image, tile_count) and populates timings when supplied.
     """
+    validate_ensemble(ensemble)
     spec = runtime.spec
     if spec.input_channels not in {1, 3}:
         raise SRException("Temporal models require the NV12 video pipeline, not a still image.")
@@ -492,7 +519,9 @@ def enhance_image(
             t0 = perf_counter()
             rgb_u8 = np.ascontiguousarray(rgb, dtype=np.uint8)
             local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
-            out_hwc = _run_nhwc_u8_tiles(rgb_u8, runtime, fast_plan, local_timings)
+            out_hwc = _run_nhwc_u8_tiles(
+                rgb_u8, runtime, fast_plan, local_timings, ensemble=ensemble
+            )
             t0 = perf_counter()
             result = Image.fromarray(out_hwc)
             if alpha is not None:
@@ -502,7 +531,7 @@ def enhance_image(
             local_timings["postprocessing_ms"] = (perf_counter() - t0) * 1000
             tile_count = fast_plan.tile_count
         else:
-            result = _enhance_rgb_float(rgb, runtime, local_timings)
+            result = _enhance_rgb_float(rgb, runtime, local_timings, ensemble=ensemble)
             if alpha is not None:
                 t0 = perf_counter()
                 result.putalpha(
@@ -522,12 +551,16 @@ def enhance_image(
             with ThreadPoolExecutor(max_workers=2) as pool:
                 fut_cb = pool.submit(cb_img.resize, out_size, Image.Resampling.LANCZOS)
                 fut_cr = pool.submit(cr_img.resize, out_size, Image.Resampling.LANCZOS)
-                out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings)[:, :, 0]
+                out_y = _run_nhwc_u8_tiles(
+                    y_u8, runtime, fast_plan, local_timings, ensemble=ensemble
+                )[:, :, 0]
                 t0 = perf_counter()
                 cb_hr = fut_cb.result()
                 cr_hr = fut_cr.result()
         else:
-            out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings)[:, :, 0]
+            out_y = _run_nhwc_u8_tiles(y_u8, runtime, fast_plan, local_timings, ensemble=ensemble)[
+                :, :, 0
+            ]
             t0 = perf_counter()
             cb_hr, cr_hr = cb_img, cr_img
         result = Image.merge("YCbCr", (Image.fromarray(out_y, mode="L"), cb_hr, cr_hr)).convert(
@@ -543,7 +576,7 @@ def enhance_image(
         t0 = perf_counter()
         prepared = preprocess(image, spec)
         local_timings["preprocessing_ms"] = (perf_counter() - t0) * 1000
-        y, _ = infer_y(prepared, runtime, local_timings)
+        y, _ = infer_y(prepared, runtime, local_timings, ensemble=ensemble)
         t0 = perf_counter()
         result = postprocess(y, prepared)
         local_timings["postprocessing_ms"] = (perf_counter() - t0) * 1000

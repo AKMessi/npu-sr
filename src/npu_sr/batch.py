@@ -98,6 +98,7 @@ def process_batch(
     device: str = "auto",
     cache_dir: Path | None = None,
     denoise_strength: float | None = None,
+    ensemble: int = 1,
     video_settings: VideoSettings | None = None,
     resume_video: bool = False,
     segment_seconds: int = 60,
@@ -214,11 +215,14 @@ def process_batch(
                         key,
                         verbose=verbose,
                         cache_dir=cache_dir,
+                        ensemble=ensemble,
                     )
                     sessions[key] = (runtime, plan)
                     session_creations += 1
                 timings: dict[str, float] = {}
-                enhanced, tiles = enhance_image(img, runtime, fast_plan=plan, timings=timings)
+                enhanced, tiles = enhance_image(
+                    img, runtime, fast_plan=plan, timings=timings, ensemble=ensemble
+                )
                 save_image(enhanced, dst)
                 elapsed_ms = (perf_counter() - item_started) * 1000
                 row = {

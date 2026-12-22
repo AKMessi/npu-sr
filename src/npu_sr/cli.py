@@ -80,6 +80,14 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         help="Real-ESRGAN DNI denoise blend 0.0-1.0 (realesr-general-x4v3 or realesrgan-x4plus)",
     )
+    for sub in (upscale, evaluate):
+        sub.add_argument(
+            "--ensemble",
+            type=int,
+            choices=[1, 2, 4],
+            default=1,
+            help="Geometric flip self-ensemble passes on the warm session (1=off, 2=H, 4=H+V)",
+        )
     bench.add_argument("--runs", type=positive, default=30)
     bench.add_argument("--warmups", type=positive, default=5)
     bench.add_argument("--json", type=Path)
@@ -187,6 +195,17 @@ def parser() -> argparse.ArgumentParser:
         help="Real-ESRGAN DNI denoise blend 0.0-1.0 (realesr-general-x4v3 or realesrgan-x4plus)",
     )
     video.add_argument(
+        "--ensemble",
+        type=int,
+        choices=[1, 2, 4],
+        help="Geometric flip self-ensemble passes on the warm NPU session (1=off, 2=H, 4=H+V)",
+    )
+    video.add_argument(
+        "--temporal-stabilize",
+        type=float,
+        help="Zero-ghosting motion-gated temporal anti-flicker strength (0.0=off to 0.5)",
+    )
+    video.add_argument(
         "--resume",
         action="store_true",
         help="Crash-safe keyframe-aligned segmented processing with atomic resume checkpoints",
@@ -230,6 +249,8 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--subtitles", choices=["none", "copy"], default="none")
     batch.add_argument("--keep-metadata", action="store_true")
     batch.add_argument("--denoise-strength", type=float)
+    batch.add_argument("--ensemble", type=int, choices=[1, 2, 4])
+    batch.add_argument("--temporal-stabilize", type=float)
     batch.add_argument("--resume", action="store_true")
     batch.add_argument("--segment-seconds", type=positive, default=60)
     batch.add_argument("--ffmpeg", type=Path)
@@ -390,15 +411,23 @@ def _upscale(args: argparse.Namespace) -> int:
     phase_started = perf_counter()
     image = load_image(args.input)
     load_ms = (perf_counter() - phase_started) * 1000
+    ensemble = getattr(args, "ensemble", 1) or 1
     runtime, fast_plan = create_image_runtime(
-        model, args.device, image.size, verbose=args.verbose, cache_dir=args.cache_dir
+        model,
+        args.device,
+        image.size,
+        verbose=args.verbose,
+        cache_dir=args.cache_dir,
+        ensemble=ensemble,
     )
     if runtime.spec.task != args.command:
         raise SRException(
             f"Model {runtime.spec.identifier} is for {runtime.spec.task}, not {args.command}."
         )
     phases: dict[str, float] = {}
-    output, tile_count = enhance_image(image, runtime, fast_plan=fast_plan, timings=phases)
+    output, tile_count = enhance_image(
+        image, runtime, fast_plan=fast_plan, timings=phases, ensemble=ensemble
+    )
     preprocessing_ms = phases.get("preprocessing_ms", 0.0)
     inference_ms = phases.get("inference_ms", 0.0)
     postprocessing_ms = phases.get("postprocessing_ms", 0.0)
@@ -429,6 +458,8 @@ def _upscale(args: argparse.Namespace) -> int:
     print(f"Scale:      {runtime.spec.scale}×")
     print(f"Model:      {runtime.manifest['name']}")
     print(f"Backend:    {runtime.label} ({runtime.layout.upper()} {runtime.io_dtype})")
+    if ensemble > 1:
+        print(f"Ensemble:   {ensemble}× geometric self-ensemble")
     print(f"Inference:  {inference_ms:.1f} ms ({tile_count} tiles)")
     print(f"Startup:    {runtime.startup_ms:.0f} ms (includes NPU proof when selected)")
     print(f"Load:       {load_ms:.1f} ms")
@@ -485,12 +516,14 @@ def _evaluate(args: argparse.Namespace) -> int:
 
     source = load_image(args.input)
     reference = load_image(args.reference)
+    ensemble = getattr(args, "ensemble", 1) or 1
     runtime, fast_plan = create_image_runtime(
         resolve_model(args.model),
         args.device,
         source.size,
         verbose=args.verbose,
         cache_dir=args.cache_dir,
+        ensemble=ensemble,
     )
     scale = runtime.spec.scale
     expected = (source.width * scale, source.height * scale)
@@ -498,7 +531,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         raise SRException(
             f"Ground truth must be exactly {scale}x the input dimensions (after EXIF rotation)."
         )
-    output, _ = enhance_image(source, runtime, fast_plan=fast_plan)
+    output, _ = enhance_image(source, runtime, fast_plan=fast_plan, ensemble=ensemble)
     bicubic = source.convert("RGB").resize(output.size, Image.Resampling.BICUBIC)
     print(f"Backend: {runtime.label}")
     print(f"SR RGB PSNR:      {psnr(output, reference):.2f} dB")
@@ -617,6 +650,7 @@ def _video(args: argparse.Namespace) -> int:
     print(
         f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}; "
         f"frames={settings.frame_format}; neural strength={settings.neural_strength}; "
+        f"ensemble={settings.ensemble}x; temporal_stabilize={settings.temporal_stabilize}; "
         f"pipeline={settings.pipeline_depth}; "
         f"NPU mode={settings.npu_performance}; decode={settings.decode}; "
         f"encode={settings.encode}; codec={settings.codec}"
@@ -722,6 +756,8 @@ def _batch(args: argparse.Namespace) -> int:
         "subtitles": args.subtitles,
         "keep_metadata": args.keep_metadata,
         "denoise_strength": args.denoise_strength,
+        "ensemble": args.ensemble,
+        "temporal_stabilize": args.temporal_stabilize,
         "ffmpeg": args.ffmpeg,
         "cache_dir": args.cache_dir,
         "include_audit_hashes": False,
@@ -767,6 +803,7 @@ def _batch(args: argparse.Namespace) -> int:
         device=args.device,
         cache_dir=args.cache_dir,
         denoise_strength=args.denoise_strength,
+        ensemble=args.ensemble or video_settings.ensemble,
         video_settings=video_settings if isinstance(video_settings, VideoSettings) else None,
         resume_video=args.resume,
         segment_seconds=args.segment_seconds,

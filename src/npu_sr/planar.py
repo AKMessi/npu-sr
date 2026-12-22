@@ -6,6 +6,12 @@ from time import perf_counter
 import numpy as np
 from PIL import Image
 
+from .enhance_ops import (
+    NHWCEnsembleRunner,
+    TemporalStabilizer,
+    validate_ensemble,
+    validate_temporal_stabilize,
+)
 from .errors import SRException
 from .fast_graph import TilePlan
 from .ffmpeg import VideoInfo
@@ -73,6 +79,8 @@ class NV12Enhancer:
         strength: float = 1.0,
         *,
         allow_full_range: bool = False,
+        ensemble: int = 1,
+        temporal_stabilize: float = 0.0,
     ):
         if not 0 < strength <= 1:
             raise SRException("Neural strength must be greater than zero and at most one.")
@@ -85,6 +93,21 @@ class NV12Enhancer:
         self.info, self.runtime = info, runtime
         self.full_range = info.color_range == "pc"
         self.strength = strength
+        self.ensemble = validate_ensemble(ensemble)
+        stab = validate_temporal_stabilize(temporal_stabilize)
+        self._stabilizer = (
+            TemporalStabilizer(
+                info.height,
+                info.width,
+                runtime.spec.scale,
+                1,
+                strength=stab,
+                out_bit_depth=8,
+                limited_range=not self.full_range,
+            )
+            if stab > 0.0
+            else None
+        )
         self.cubic = Cubic2x(info.width, info.height) if strength < 1 else None
         spec = runtime.spec
         height = info.height + (-info.height % spec.height) + 2 * spec.halo
@@ -125,7 +148,7 @@ class NV12Enhancer:
         padded[halo + info.height :] = padded[halo + info.height - 1]
         self.prepare_history()
         timings = {"preprocessing_ms": (perf_counter() - started) * 1000}
-        infer_y(self.input, self.runtime, timings, self.y)
+        infer_y(self.input, self.runtime, timings, self.y, ensemble=self.ensemble)
         started = perf_counter()
         if not np.isfinite(self.y).all():
             raise SRException("Invalid planar luminance output.")
@@ -152,6 +175,10 @@ class NV12Enhancer:
             np.clip(self.y, 16, 235, out=self.y)
         np.rint(self.y, out=self.y)
         self.output[: count * 4] = self.y.ravel()
+        if self._stabilizer is not None:
+            self._stabilizer.apply(
+                source_y, self.output[: count * 4].reshape(info.height * 2, info.width * 2)
+            )
         timings["luminance_quantization_ms"] = (perf_counter() - phase) * 1000
         phase = perf_counter()
         target_uv = self.output[count * 4 :].reshape(info.height, info.width, 2)
@@ -166,6 +193,9 @@ class NV12Enhancer:
         timings["output_copy_ms"] = (perf_counter() - phase) * 1000
         timings["postprocessing_ms"] = (perf_counter() - started) * 1000
         return result, timings
+
+    def stabilizer_evidence(self) -> dict | None:
+        return self._stabilizer.evidence() if self._stabilizer is not None else None
 
     def close(self) -> None:
         """Release any background worker resources (no-op for single-thread enhancer)."""
@@ -218,6 +248,10 @@ class FastNV12Enhancer:
         *,
         ring_size: int | None = None,
         allow_full_range: bool = False,
+        ensemble: int = 1,
+        temporal_stabilize: float = 0.0,
+        target_bit_depth: int | None = None,
+        graph_out_bits: int | None = None,
     ) -> None:
         if info.color_range not in {"unknown", "tv"} and not (
             allow_full_range and info.color_range == "pc"
@@ -233,9 +267,41 @@ class FastNV12Enhancer:
         self.runtime = runtime
         self.plan = plan
         self.scale = runtime.spec.scale
-        self.ten_bit_out = runtime.out_dtype == "uint16"
+        resolved_target = (
+            (10 if runtime.out_dtype == "uint16" else 8)
+            if target_bit_depth is None
+            else target_bit_depth
+        )
+        resolved_graph_bits = (
+            (10 if runtime.out_dtype == "uint16" else 8)
+            if graph_out_bits is None
+            else graph_out_bits
+        )
+        self.ten_bit_out = resolved_target == 10
         self.limited_range = info.color_range != "pc"
-        self.out_np_dtype = runtime.out_np_dtype
+        self.out_np_dtype = np.uint16 if self.ten_bit_out else np.uint8
+        self.ensemble = validate_ensemble(ensemble)
+        self._runner = NHWCEnsembleRunner(
+            runtime,
+            ensemble=self.ensemble,
+            target_dtype=self.out_np_dtype,
+            graph_out_bits=resolved_graph_bits,
+            limited_range=self.limited_range,
+        )
+        stab = validate_temporal_stabilize(temporal_stabilize)
+        self._stabilizer = (
+            TemporalStabilizer(
+                info.height,
+                info.width,
+                self.scale,
+                1,
+                strength=stab,
+                out_bit_depth=10 if self.ten_bit_out else 8,
+                limited_range=self.limited_range,
+            )
+            if stab > 0.0
+            else None
+        )
         elem_bytes = 2 if self.ten_bit_out else 1
         self.in_y_bytes = info.width * info.height
         self.out_width = info.width * self.scale
@@ -332,7 +398,7 @@ class FastNV12Enhancer:
                 if self.plan.tile_height > info.height:
                     buf[info.height :, :] = buf[info.height - 1 : info.height, :]
                 t_inf = perf_counter()
-                self.runtime.run_into(self._tile_in, self._tile_out)
+                self._runner.run(self._tile_in, self._tile_out)
                 inf_ms = (perf_counter() - t_inf) * 1000
                 y_out[0] = self._tile_out[0, : self.out_height, : self.out_width]
             else:
@@ -340,7 +406,7 @@ class FastNV12Enhancer:
                     1, info.height, info.width, 1
                 )
                 t_inf = perf_counter()
-                self.runtime.run_into(y_in, y_out)
+                self._runner.run(y_in, y_out)
                 inf_ms = (perf_counter() - t_inf) * 1000
             extract_ms, stitch_ms = 0.0, 0.0
         else:
@@ -374,7 +440,7 @@ class FastNV12Enhancer:
                     self._tile_in[0, :, :, 0] = padded[top : top + th, left : left + tw]
                     extract_s += perf_counter() - t0
                     t0 = perf_counter()
-                    self.runtime.run_into(self._tile_in, self._tile_out)
+                    self._runner.run(self._tile_in, self._tile_out)
                     inf_s += perf_counter() - t0
                     t0 = perf_counter()
                     kept_h = min(ch, info.height - top) * scale
@@ -395,6 +461,9 @@ class FastNV12Enhancer:
             stitch_ms = stitch_s * 1000
 
         t_post = perf_counter()
+        if self._stabilizer is not None:
+            src_y_2d = pixels[: self.in_y_bytes].reshape(info.height, info.width)
+            self._stabilizer.apply(src_y_2d, y_out[0, :, :, 0])
         u_hr = fut_u.result()
         v_hr = fut_v.result()
         if self.ten_bit_out:
@@ -431,6 +500,9 @@ class FastNV12Enhancer:
         }
         return out_buf, timings
 
+    def stabilizer_evidence(self) -> dict | None:
+        return self._stabilizer.evidence() if self._stabilizer is not None else None
+
     def close(self) -> None:
         self._uv_pool.shutdown(wait=True)
 
@@ -445,7 +517,16 @@ class FastRGBVideoEnhancer:
     """
 
     def __init__(
-        self, info: VideoInfo, runtime: Runtime, plan: TilePlan, *, ring_size: int | None = None
+        self,
+        info: VideoInfo,
+        runtime: Runtime,
+        plan: TilePlan,
+        *,
+        ring_size: int | None = None,
+        ensemble: int = 1,
+        temporal_stabilize: float = 0.0,
+        target_bit_depth: int | None = None,
+        graph_out_bits: int | None = None,
     ) -> None:
         if runtime.io_dtype != "uint8" or runtime.layout != "nhwc":
             raise SRException("FastRGBVideoEnhancer requires an NHWC uint8-I/O runtime.")
@@ -459,7 +540,40 @@ class FastRGBVideoEnhancer:
         self.runtime = runtime
         self.plan = plan
         self.scale = runtime.spec.scale
-        self.out_np_dtype = runtime.out_np_dtype
+        resolved_target = (
+            (10 if runtime.out_dtype == "uint16" else 8)
+            if target_bit_depth is None
+            else target_bit_depth
+        )
+        resolved_graph_bits = (
+            (16 if runtime.out_dtype == "uint16" else 8)
+            if graph_out_bits is None
+            else graph_out_bits
+        )
+        self.ten_bit_out = resolved_target == 10
+        self.out_np_dtype = np.uint16 if self.ten_bit_out else np.uint8
+        self.ensemble = validate_ensemble(ensemble)
+        self._runner = NHWCEnsembleRunner(
+            runtime,
+            ensemble=self.ensemble,
+            target_dtype=self.out_np_dtype,
+            graph_out_bits=resolved_graph_bits,
+            limited_range=False,
+        )
+        stab = validate_temporal_stabilize(temporal_stabilize)
+        self._stabilizer = (
+            TemporalStabilizer(
+                info.height,
+                info.width,
+                self.scale,
+                3,
+                strength=stab,
+                out_bit_depth=16 if self.ten_bit_out else 8,
+                limited_range=False,
+            )
+            if stab > 0.0
+            else None
+        )
         self.out_width = info.width * self.scale
         self.out_height = info.height * self.scale
         self.expected_in_bytes = info.bytes_for("rgb24")
@@ -518,14 +632,14 @@ class FastRGBVideoEnhancer:
                     buf[info.height :, :] = buf[info.height - 1 : info.height, :, :]
                 pre_ms = (perf_counter() - started) * 1000
                 t_inf = perf_counter()
-                self.runtime.run_into(self._tile_in, self._tile_out)
+                self._runner.run(self._tile_in, self._tile_out)
                 inf_ms = (perf_counter() - t_inf) * 1000
                 rgb_out[0] = self._tile_out[0, : self.out_height, : self.out_width]
             else:
                 rgb_in = np.frombuffer(raw, np.uint8).reshape(1, info.height, info.width, 3)
                 pre_ms = (perf_counter() - started) * 1000
                 t_inf = perf_counter()
-                self.runtime.run_into(rgb_in, rgb_out)
+                self._runner.run(rgb_in, rgb_out)
                 inf_ms = (perf_counter() - t_inf) * 1000
             extract_ms, stitch_ms = 0.0, 0.0
         else:
@@ -557,7 +671,7 @@ class FastRGBVideoEnhancer:
                     self._tile_in[0] = padded[top : top + th, left : left + tw]
                     extract_s += perf_counter() - t0
                     t0 = perf_counter()
-                    self.runtime.run_into(self._tile_in, self._tile_out)
+                    self._runner.run(self._tile_in, self._tile_out)
                     inf_s += perf_counter() - t0
                     t0 = perf_counter()
                     kept_h = min(ch, info.height - top) * scale
@@ -577,14 +691,24 @@ class FastRGBVideoEnhancer:
             inf_ms = inf_s * 1000
             stitch_ms = stitch_s * 1000
 
+        post_ms = 0.0
+        if self._stabilizer is not None:
+            t_post = perf_counter()
+            src_rgb_3d = np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3)
+            self._stabilizer.apply(src_rgb_3d, rgb_out[0])
+            post_ms = (perf_counter() - t_post) * 1000
+
         timings = {
             "preprocessing_ms": pre_ms,
             "tile_extraction_ms": extract_ms,
             "inference_ms": inf_ms,
             "stitching_ms": stitch_ms,
-            "postprocessing_ms": 0.0,
+            "postprocessing_ms": post_ms,
         }
         return out_buf, timings
+
+    def stabilizer_evidence(self) -> dict | None:
+        return self._stabilizer.evidence() if self._stabilizer is not None else None
 
     def close(self) -> None:
         """No background threads to release."""

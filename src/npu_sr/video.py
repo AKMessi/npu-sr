@@ -15,6 +15,7 @@ from time import perf_counter, process_time
 import numpy as np
 from PIL import Image
 
+from .enhance_ops import TemporalStabilizer, validate_ensemble, validate_temporal_stabilize
 from .errors import SRException
 from .ffmpeg import (
     PipeProcess,
@@ -72,6 +73,8 @@ class VideoSettings:
     preserve_sar: bool = False
     allow_vfr: bool = False
     hdr_to_sdr: bool = False
+    ensemble: int = 1
+    temporal_stabilize: float = 0.0
 
 
 PRESETS = {
@@ -258,6 +261,8 @@ def process_video(
         raise SRException("Subtitles mode must be copy or none.")
     if settings.bit_depth not in {8, 10}:
         raise SRException("Bit depth must be 8 or 10.")
+    validate_ensemble(settings.ensemble)
+    validate_temporal_stabilize(settings.temporal_stabilize)
     if settings.bit_depth == 10:
         if settings.codec == "h264":
             raise SRException("10-bit output requires --codec hevc or av1.")
@@ -300,6 +305,8 @@ def process_video(
     preview_spec = manifest_spec(preview_manifest)
     if preview_spec.task != "upscale" or preview_spec.scale not in {2, 4}:
         raise SRException("Video requires a 2x or 4x super-resolution model.")
+    if settings.ensemble > 1 and preview_spec.input_channels in {2, 6}:
+        raise SRException("Geometric self-ensemble (--ensemble > 1) requires a spatial model.")
     scale = preview_spec.scale
 
     frame_format = settings.frame_format
@@ -328,6 +335,7 @@ def process_video(
         and preview_spec.input_channels == 3
     )
     high_bit_out = settings.bit_depth == 10 and not preview_spec.quantized
+    want_u16_graph = (high_bit_out or settings.ensemble > 1) and not preview_spec.quantized
     graph_out_bits = 8
     if use_fast_nv12 or use_fast_rgb:
         from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
@@ -337,7 +345,7 @@ def process_video(
             graph_cache_root = settings.cache_dir or (
                 Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
             )
-            graph_out_bits = (16 if use_fast_rgb else 10) if high_bit_out else 8
+            graph_out_bits = (16 if use_fast_rgb else 10) if want_u16_graph else 8
             derived_graph, derived_key = build_nhwc_onnx(
                 model_file,
                 preview_manifest["sha256"],
@@ -431,7 +439,15 @@ def process_video(
         enh_info = replace(info, color_range="tv") if apply_hdr_tonemap else info
         if runtime.backend == "npu" and runtime.io_dtype == "uint8" and fast_plan is not None:
             planar = FastNV12Enhancer(
-                enh_info, runtime, fast_plan, ring_size=ring_slots, allow_full_range=True
+                enh_info,
+                runtime,
+                fast_plan,
+                ring_size=ring_slots,
+                allow_full_range=True,
+                ensemble=settings.ensemble,
+                temporal_stabilize=settings.temporal_stabilize,
+                target_bit_depth=10 if high_bit_out else 8,
+                graph_out_bits=graph_out_bits,
             )
         elif runtime.spec.input_channels in {2, 6}:
             from .temporal import TemporalNV12Enhancer
@@ -439,7 +455,12 @@ def process_video(
             planar = TemporalNV12Enhancer(enh_info, runtime, settings.neural_strength)
         else:
             planar = NV12Enhancer(
-                enh_info, runtime, settings.neural_strength, allow_full_range=True
+                enh_info,
+                runtime,
+                settings.neural_strength,
+                allow_full_range=True,
+                ensemble=settings.ensemble,
+                temporal_stabilize=settings.temporal_stabilize,
             )
     elif frame_format != "rgb24":
         raise SRException("Frame format must be rgb24 or nv12.")
@@ -455,7 +476,29 @@ def process_video(
     ):
         from .planar import FastRGBVideoEnhancer
 
-        planar = FastRGBVideoEnhancer(info, runtime, fast_plan, ring_size=ring_slots)
+        planar = FastRGBVideoEnhancer(
+            info,
+            runtime,
+            fast_plan,
+            ring_size=ring_slots,
+            ensemble=settings.ensemble,
+            temporal_stabilize=settings.temporal_stabilize,
+            target_bit_depth=10 if high_bit_out else 8,
+            graph_out_bits=graph_out_bits,
+        )
+    rgb_stabilizer = (
+        TemporalStabilizer(
+            info.height,
+            info.width,
+            scale,
+            3,
+            strength=settings.temporal_stabilize,
+            out_bit_depth=8,
+            limited_range=False,
+        )
+        if planar is None and settings.temporal_stabilize > 0.0
+        else None
+    )
     software_av1 = "libaom-av1"
     if not hardware_encode and settings.codec == "av1":
         software_av1 = software_av1_encoder(ffmpeg)
@@ -500,14 +543,28 @@ def process_video(
         image = Image.frombytes("RGB", (info.width, info.height), raw)
         if runtime.spec.color_space == "rgb":
             timings: dict[str, float] = {}
-            out_img, _ = enhance_image(image, runtime, timings=timings)
+            out_img, _ = enhance_image(image, runtime, timings=timings, ensemble=settings.ensemble)
+            if rgb_stabilizer is not None:
+                arr_out = np.array(out_img, dtype=np.uint8, copy=True)
+                rgb_stabilizer.apply(
+                    np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3), arr_out
+                )
+                return arr_out.tobytes(), timings
             return out_img.tobytes(), timings
         before = perf_counter()
         prepared = preprocess(image, runtime.spec)
         timings = {"preprocessing_ms": (perf_counter() - before) * 1000}
-        y, _ = infer_y(prepared, runtime, timings)
+        y, _ = infer_y(prepared, runtime, timings, ensemble=settings.ensemble)
         before = perf_counter()
-        data = postprocess(y, prepared).tobytes()
+        out_img = postprocess(y, prepared)
+        if rgb_stabilizer is not None:
+            arr_out = np.array(out_img, dtype=np.uint8, copy=True)
+            rgb_stabilizer.apply(
+                np.frombuffer(raw, np.uint8).reshape(info.height, info.width, 3), arr_out
+            )
+            data = arr_out.tobytes()
+        else:
+            data = out_img.tobytes()
         timings["postprocessing_ms"] = (perf_counter() - before) * 1000
         return data, timings
 
@@ -597,7 +654,7 @@ def process_video(
         if hardware_encode and hardware_scenario != "camera_record":
             enc_kwargs["scenario"] = hardware_scenario
         encode_pixel_format = frame_format
-        if runtime.backend == "npu" and runtime.out_dtype == "uint16":
+        if high_bit_out and runtime.backend == "npu" and runtime.out_dtype == "uint16":
             encode_pixel_format = "rgb48le" if frame_format == "rgb24" else "yuv420p10le"
         encoder = PipeProcess(
             ffmpeg,
@@ -656,8 +713,13 @@ def process_video(
         )
         if temporal_state is not None and temporal_state["frames_processed"] != completed:
             raise SRException("Temporal state/frame accounting mismatch.")
-        if neural_runs != completed * tile_count:
+        if neural_runs != completed * tile_count * settings.ensemble:
             raise SRException("Neural tile-call count does not match every decoded frame.")
+        stabilizer_evidence = (
+            planar.stabilizer_evidence()
+            if planar is not None and hasattr(planar, "stabilizer_evidence")
+            else (rgb_stabilizer.evidence() if rgb_stabilizer is not None else None)
+        )
         if not settings.allow_vfr:
             if completed != source_frames or (info.frames is not None and completed != info.frames):
                 raise SRException("Decoded frame count does not match input metadata.")
@@ -779,6 +841,9 @@ def process_video(
             "bitrate": settings.bitrate if hardware_encode else None,
             "frame_format": settings.frame_format,
             "neural_strength": settings.neural_strength,
+            "ensemble": settings.ensemble,
+            "temporal_stabilize": settings.temporal_stabilize,
+            "temporal_stabilization": stabilizer_evidence,
             "preset": settings.preset,
             "pipeline_depth": settings.pipeline_depth,
             "observed_queue_peaks": queue_peaks,
