@@ -103,6 +103,12 @@ def parser() -> argparse.ArgumentParser:
     for sub in (upscale, denoise, evaluate):
         sub.add_argument("--device", choices=["auto", "npu", "cpu", "gpu"], default="auto")
         sub.add_argument("--cache-dir", type=Path, help="Local QNN compiled context cache")
+        sub.add_argument(
+            "--precision",
+            choices=["fp16", "w8a16", "w8a8"],
+            default="fp16",
+            help="NPU HTP execution precision (fp16=exact, w8a16=1.5x mixed, w8a8=3-4.8x INT8)",
+        )
     for sub in (upscale, denoise):
         sub.add_argument("-o", "--output", type=Path, default=Path("output.png"))
         sub.add_argument("--comparison-dir", type=Path, help="Save original and enhanced PNGs")
@@ -172,6 +178,18 @@ def parser() -> argparse.ArgumentParser:
         choices=["preserve", "bt709"],
         default=None,
         help="Output color standard (preserve=keep source, bt709=convert SD/full-range to BT.709)",
+    )
+    video.add_argument(
+        "--precision",
+        choices=["fp16", "w8a16", "w8a8"],
+        default=None,
+        help="NPU HTP precision (fp16=exact, w8a16=1.5x mixed-precision, w8a8=3-4.8x INT8)",
+    )
+    video.add_argument(
+        "--stage2-precision",
+        choices=["fp16", "w8a16", "w8a8"],
+        default=None,
+        help="Optional NPU HTP precision override for --stage2-model (e.g. w8a16 or w8a8 on SPAN)",
     )
     video.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"])
     video.add_argument("--decode", choices=["auto", "hardware", "software"])
@@ -283,6 +301,8 @@ def parser() -> argparse.ArgumentParser:
     batch.add_argument("--target", default=None)
     batch.add_argument("--pillarbox", action="store_true")
     batch.add_argument("--color-standard", choices=["preserve", "bt709"], default=None)
+    batch.add_argument("--precision", choices=["fp16", "w8a16", "w8a8"], default="fp16")
+    batch.add_argument("--stage2-precision", choices=["fp16", "w8a16", "w8a8"], default=None)
     batch.add_argument("--preset", choices=list(VIDEO_PRESETS))
     batch.add_argument("--device", choices=["auto", "npu", "gpu", "cpu"], default="auto")
     batch.add_argument("--codec", choices=["h264", "hevc", "av1"])
@@ -456,6 +476,7 @@ def _upscale(args: argparse.Namespace) -> int:
     image = load_image(args.input)
     load_ms = (perf_counter() - phase_started) * 1000
     ensemble = getattr(args, "ensemble", 1) or 1
+    precision = getattr(args, "precision", "fp16") or "fp16"
     runtime, fast_plan = create_image_runtime(
         model,
         args.device,
@@ -463,6 +484,7 @@ def _upscale(args: argparse.Namespace) -> int:
         verbose=args.verbose,
         cache_dir=args.cache_dir,
         ensemble=ensemble,
+        precision=precision,
     )
     if runtime.spec.task != args.command:
         raise SRException(
@@ -501,7 +523,10 @@ def _upscale(args: argparse.Namespace) -> int:
     print(f"Output:     {output.width} × {output.height}")
     print(f"Scale:      {runtime.spec.scale}×")
     print(f"Model:      {runtime.manifest['name']}")
-    print(f"Backend:    {runtime.label} ({runtime.layout.upper()} {runtime.io_dtype})")
+    print(
+        f"Backend:    {runtime.label} ({runtime.layout.upper()} {runtime.io_dtype}, "
+        f"{runtime.precision.upper()})"
+    )
     if ensemble > 1:
         print(f"Ensemble:   {ensemble}× geometric self-ensemble")
     print(f"Inference:  {inference_ms:.1f} ms ({tile_count} tiles)")
@@ -561,6 +586,7 @@ def _evaluate(args: argparse.Namespace) -> int:
     source = load_image(args.input)
     reference = load_image(args.reference)
     ensemble = getattr(args, "ensemble", 1) or 1
+    precision = getattr(args, "precision", "fp16") or "fp16"
     runtime, fast_plan = create_image_runtime(
         resolve_model(args.model),
         args.device,
@@ -568,6 +594,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         verbose=args.verbose,
         cache_dir=args.cache_dir,
         ensemble=ensemble,
+        precision=precision,
     )
     scale = runtime.spec.scale
     expected = (source.width * scale, source.height * scale)
@@ -698,6 +725,13 @@ def _video(args: argparse.Namespace) -> int:
         extras.append(f"target={settings.target}{'+pillarbox' if settings.pillarbox else ''}")
     if settings.color_standard != "preserve":
         extras.append(f"color={settings.color_standard}")
+    if settings.precision != "fp16" or settings.stage2_precision is not None:
+        p_str = (
+            f"{settings.precision}->{settings.stage2_precision}"
+            if settings.stage2_precision is not None
+            else settings.precision
+        )
+        extras.append(f"precision={p_str}")
     extra_str = ("; " + "; ".join(extras)) if extras else ""
     print(
         f"Configuration: {settings.preset or 'custom/default'}; model={settings.model}{extra_str}; "
@@ -805,6 +839,8 @@ def _batch(args: argparse.Namespace) -> int:
         "target": args.target,
         "pillarbox": args.pillarbox,
         "color_standard": args.color_standard,
+        "precision": args.precision,
+        "stage2_precision": args.stage2_precision,
         "device": args.device,
         "codec": args.codec,
         "bitrate": args.bitrate,
@@ -862,6 +898,7 @@ def _batch(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         denoise_strength=args.denoise_strength,
         ensemble=args.ensemble or video_settings.ensemble,
+        precision=args.precision,
         video_settings=video_settings if isinstance(video_settings, VideoSettings) else None,
         resume_video=args.resume,
         segment_seconds=args.segment_seconds,

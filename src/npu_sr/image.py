@@ -249,12 +249,19 @@ def create_image_runtime(
     cache_dir: Path | None = None,
     performance_mode: str = "burst",
     ensemble: int = 1,
+    precision: str = "fp16",
 ) -> tuple["Runtime", TilePlan | None]:
     """Build an NHWC uint8-I/O Runtime for NPU image inference, falling back cleanly if needed."""
     from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
+    from .quantize import build_quantized_nhwc_onnx, validate_precision
     from .runtime import Runtime
 
     validate_ensemble(ensemble)
+    validate_precision(precision)
+    if precision != "fp16" and device not in {"npu", "auto"}:
+        raise SRException(
+            f"--precision {precision} targets Qualcomm Hexagon NPU (--device npu or auto)."
+        )
     manifest = validate_model(model_file)
     spec = manifest_spec(manifest)
     if spec.input_channels not in {1, 3}:
@@ -271,22 +278,36 @@ def create_image_runtime(
         graph_cache_root = effective_cache or (
             Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
         )
+        use_qdq = precision != "fp16" and not (spec.quantized and precision == "w8a8")
         out_bits = (
             (16 if spec.color_space == "rgb" else 10)
-            if (ensemble > 1 and not spec.quantized)
+            if (ensemble > 1 and not spec.quantized and precision != "w8a8")
             else 8
         )
-        derived_graph, derived_key = build_nhwc_onnx(
-            model_file,
-            manifest["sha256"],
-            spec,
-            plan.tile_height,
-            plan.tile_width,
-            graph_cache_root,
-            io_dtype="uint8",
-            limited_range=False,
-            out_bit_depth=out_bits,
-        )
+        if use_qdq:
+            derived_graph, derived_key = build_quantized_nhwc_onnx(
+                model_file,
+                manifest["sha256"],
+                spec,
+                plan.tile_height,
+                plan.tile_width,
+                graph_cache_root,
+                precision=precision,
+                limited_range=False,
+                out_bit_depth=out_bits,
+            )
+        else:
+            derived_graph, derived_key = build_nhwc_onnx(
+                model_file,
+                manifest["sha256"],
+                spec,
+                plan.tile_height,
+                plan.tile_width,
+                graph_cache_root,
+                io_dtype="uint8",
+                limited_range=False,
+                out_bit_depth=out_bits,
+            )
         in_shape = [1, plan.tile_height, plan.tile_width, spec.input_channels]
         out_shape = [
             1,
@@ -307,12 +328,17 @@ def create_image_runtime(
             out_dtype="uint16" if out_bits != 8 else "uint8",
             layout="nhwc",
             graph_key=derived_key,
+            precision=precision,
         )
         if runtime.backend == "npu":
             return runtime, plan
         # Auto fell back to CPU: rebuild standard CPU runtime on original float32 graph.
         return Runtime(model_file, "cpu", verbose, effective_cache), None
 
+    if precision != "fp16":
+        raise SRException(
+            f"--precision {precision} requires an NHWC-specializable spatial model on NPU."
+        )
     return Runtime(model_file, device, verbose, effective_cache, performance_mode), None
 
 

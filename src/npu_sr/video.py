@@ -83,6 +83,8 @@ class VideoSettings:
     target: str | None = None
     pillarbox: bool = False
     color_standard: str = "preserve"
+    precision: str = "fp16"
+    stage2_precision: str | None = None
 
 
 PRESETS = {
@@ -440,6 +442,20 @@ def process_video(
         raise SRException("Encode preset must be fast, medium, or slow.")
     validate_ensemble(settings.ensemble)
     validate_temporal_stabilize(settings.temporal_stabilize)
+    from .quantize import validate_precision
+
+    prec1 = validate_precision(settings.precision)
+    prec2 = (
+        validate_precision(settings.stage2_precision)
+        if settings.stage2_precision is not None
+        else prec1
+    )
+    if (prec1 != "fp16" or (settings.stage2_model is not None and prec2 != "fp16")) and (
+        settings.device not in {"npu", "auto"}
+    ):
+        raise SRException(
+            "--precision w8a16/w8a8 targets Qualcomm Hexagon NPU (--device npu or auto)."
+        )
     if settings.bit_depth == 10:
         if settings.codec == "h264":
             raise SRException("10-bit output requires --codec hevc or av1.")
@@ -542,21 +558,30 @@ def process_video(
         and preview_spec.input_channels == 3
     )
     final_spec = stage2_spec if stage2_spec is not None else preview_spec
+    final_prec = prec2 if stage2_spec is not None else prec1
+    if settings.bit_depth == 10 and final_prec == "w8a8":
+        raise SRException(
+            "10-bit output requires --precision fp16 or --precision w8a16 "
+            "(w8a8 uses 8-bit activations)."
+        )
     high_bit_out = settings.bit_depth == 10 and not final_spec.quantized
     want_u16_stage1 = (
         (high_bit_out or settings.ensemble > 1)
         and stage2_spec is None
         and not preview_spec.quantized
+        and prec1 != "w8a8"
     )
     want_u16_stage2 = (
         stage2_spec is not None
         and (high_bit_out or settings.ensemble > 1)
         and not stage2_spec.quantized
+        and prec2 != "w8a8"
     )
     graph_out_bits = 8
     stage2_graph_out_bits = 8
     if use_fast_nv12 or use_fast_rgb:
         from .fast_graph import build_nhwc_onnx, can_specialize_nhwc, plan_nhwc_geometry
+        from .quantize import build_quantized_nhwc_onnx
 
         graph_cache_root = settings.cache_dir or (
             Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "npu-sr" / "contexts"
@@ -564,16 +589,34 @@ def process_video(
         if can_specialize_nhwc(model_file):
             fast_plan = plan_nhwc_geometry(info.width, info.height, preview_spec)
             graph_out_bits = (16 if use_fast_rgb else 10) if want_u16_stage1 else 8
-            derived_graph, derived_key = build_nhwc_onnx(
-                model_file,
-                preview_manifest["sha256"],
-                preview_spec,
-                fast_plan.tile_height,
-                fast_plan.tile_width,
-                graph_cache_root,
-                io_dtype="uint8",
-                limited_range=nv12_limited_range if use_fast_nv12 else False,
-                out_bit_depth=graph_out_bits,
+            use_qdq1 = prec1 != "fp16" and not (preview_spec.quantized and prec1 == "w8a8")
+            if use_qdq1:
+                derived_graph, derived_key = build_quantized_nhwc_onnx(
+                    model_file,
+                    preview_manifest["sha256"],
+                    preview_spec,
+                    fast_plan.tile_height,
+                    fast_plan.tile_width,
+                    graph_cache_root,
+                    precision=prec1,
+                    limited_range=nv12_limited_range if use_fast_nv12 else False,
+                    out_bit_depth=graph_out_bits,
+                )
+            else:
+                derived_graph, derived_key = build_nhwc_onnx(
+                    model_file,
+                    preview_manifest["sha256"],
+                    preview_spec,
+                    fast_plan.tile_height,
+                    fast_plan.tile_width,
+                    graph_cache_root,
+                    io_dtype="uint8",
+                    limited_range=nv12_limited_range if use_fast_nv12 else False,
+                    out_bit_depth=graph_out_bits,
+                )
+        elif prec1 != "fp16":
+            raise SRException(
+                f"--precision {prec1} requires an NHWC-specializable spatial model on NPU."
             )
         if (
             stage2_file is not None
@@ -585,17 +628,40 @@ def process_video(
             mid_w, mid_h = info.width * scale1, info.height * scale1
             stage2_fast_plan = plan_nhwc_geometry(mid_w, mid_h, stage2_spec)
             stage2_graph_out_bits = 16 if want_u16_stage2 else 8
-            stage2_derived_graph, stage2_derived_key = build_nhwc_onnx(
-                stage2_file,
-                stage2_manifest["sha256"],
-                stage2_spec,
-                stage2_fast_plan.tile_height,
-                stage2_fast_plan.tile_width,
-                graph_cache_root,
-                io_dtype="uint8",
-                limited_range=False,
-                out_bit_depth=stage2_graph_out_bits,
+            use_qdq2 = prec2 != "fp16" and not (stage2_spec.quantized and prec2 == "w8a8")
+            if use_qdq2:
+                stage2_derived_graph, stage2_derived_key = build_quantized_nhwc_onnx(
+                    stage2_file,
+                    stage2_manifest["sha256"],
+                    stage2_spec,
+                    stage2_fast_plan.tile_height,
+                    stage2_fast_plan.tile_width,
+                    graph_cache_root,
+                    precision=prec2,
+                    limited_range=False,
+                    out_bit_depth=stage2_graph_out_bits,
+                )
+            else:
+                stage2_derived_graph, stage2_derived_key = build_nhwc_onnx(
+                    stage2_file,
+                    stage2_manifest["sha256"],
+                    stage2_spec,
+                    stage2_fast_plan.tile_height,
+                    stage2_fast_plan.tile_width,
+                    graph_cache_root,
+                    io_dtype="uint8",
+                    limited_range=False,
+                    out_bit_depth=stage2_graph_out_bits,
+                )
+        elif stage2_file is not None and prec2 != "fp16":
+            raise SRException(
+                f"--stage2-precision {prec2} requires an NHWC-specializable spatial model on NPU."
             )
+    elif prec1 != "fp16" or (stage2_file is not None and prec2 != "fp16"):
+        raise SRException(
+            f"--precision {prec1} requires the fast NHWC uint8-IO NPU path "
+            "(--neural-strength 1.0, spatial model)."
+        )
 
     # Overlap FFmpeg input timeline inspection, hardware codec probes, and version
     # query with NPU/ORT session initialization on the main thread (COM/WinRT safe).
@@ -613,6 +679,7 @@ def process_video(
         m_plan,
         m_key: str | None,
         m_out_bits: int,
+        m_precision: str = "fp16",
     ) -> Runtime:
         if m_derived is not None and m_plan is not None:
             in_ch = m_spec.input_channels
@@ -637,6 +704,7 @@ def process_video(
                 out_dtype="uint16" if m_out_bits != 8 else "uint8",
                 layout="nhwc",
                 graph_key=m_key,
+                precision=m_precision,
             )
             if rt.backend == "npu":
                 return rt
@@ -657,7 +725,7 @@ def process_video(
 
     def _init_runtime() -> tuple[Runtime, Runtime | None]:
         rt1 = _build_runtime(
-            model_file, preview_spec, derived_graph, fast_plan, derived_key, graph_out_bits
+            model_file, preview_spec, derived_graph, fast_plan, derived_key, graph_out_bits, prec1
         )
         rt2 = (
             _build_runtime(
@@ -667,6 +735,7 @@ def process_video(
                 stage2_fast_plan,
                 stage2_derived_key,
                 stage2_graph_out_bits,
+                prec2,
             )
             if stage2_file is not None and stage2_spec is not None
             else None
@@ -1227,6 +1296,8 @@ def process_video(
             "target": settings.target,
             "pillarbox": settings.pillarbox,
             "color_standard": settings.color_standard,
+            "precision": prec1,
+            "stage2_precision": prec2 if stage2_runtime is not None else None,
             "model_sha256": runtime.manifest["sha256"],
             "model_precision": runtime.spec.precision,
             "runtime_layout": runtime.layout,

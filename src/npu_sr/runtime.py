@@ -47,6 +47,7 @@ class Runtime:
         out_dtype: str | None = None,
         layout: str = "nchw",
         graph_key: str | None = None,
+        precision: str = "fp16",
     ) -> None:
         started = perf_counter()
         self.manifest = validate_model(path)
@@ -65,7 +66,10 @@ class Runtime:
             "uint8": "tensor(uint8)",
             "uint16": "tensor(uint16)",
         }
+        if precision not in {"fp16", "w8a16", "w8a8"}:
+            raise SRException(f"Unsupported runtime precision: {precision}")
         self.performance_mode = performance_mode
+        self.precision = precision
         self.io_dtype = io_dtype
         self.out_dtype = resolved_out_dtype
         self.np_dtype = _np_map[io_dtype]
@@ -150,7 +154,8 @@ class Runtime:
             catalog_started = perf_counter()
             device = ensure_qnn()
             self.startup_phases["catalog_ms"] = (perf_counter() - catalog_started) * 1000
-            fp16_flag = "0" if self.spec.quantized else "1"
+            quantized_htp = self.spec.quantized or self.precision in {"w8a16", "w8a8"}
+            fp16_flag = "0" if quantized_htp else "1"
             options.add_provider_for_devices(
                 [device],
                 {
@@ -167,6 +172,8 @@ class Runtime:
                     "htp_opt_mode": "3",
                     "htp_fp16": fp16_flag,
                 }
+                if self.precision != "fp16":
+                    extra_sig["precision"] = self.precision
                 if self.graph_key is not None:
                     extra_sig.update(
                         graph_key=self.graph_key,
@@ -289,7 +296,11 @@ class Runtime:
                     "providers": session.get_providers(),
                 }
                 if backend == "npu":
-                    self.evidence.update(qnn_backend="htp", qnn_package_version=package_version())
+                    self.evidence.update(
+                        qnn_backend="htp",
+                        qnn_package_version=package_version(),
+                        precision="int8_qat" if self.spec.quantized else self.precision,
+                    )
                     self.evidence["htp_performance_mode_requested"] = self.performance_mode
                     self.evidence["context_cache"] = (
                         "hit" if cached else "miss" if cache else "disabled"

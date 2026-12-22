@@ -99,6 +99,7 @@ def process_batch(
     cache_dir: Path | None = None,
     denoise_strength: float | None = None,
     ensemble: int = 1,
+    precision: str = "fp16",
     video_settings: VideoSettings | None = None,
     resume_video: bool = False,
     segment_seconds: int = 60,
@@ -216,6 +217,7 @@ def process_batch(
                         verbose=verbose,
                         cache_dir=cache_dir,
                         ensemble=ensemble,
+                        precision=precision,
                     )
                     sessions[key] = (runtime, plan)
                     session_creations += 1
