@@ -526,16 +526,30 @@ def process_video(
             }
         return inspect_timeline(source, ffmpeg, info, settings.verify_full)
 
+    # Heavy SOTA models (halo >= 12) can spend >30s in cold QNN HTP graph finalization,
+    # which contends with Windows DXCore/MCDM during concurrent D3D11VA/MF probes.
+    # Overlap codec probes with lightweight models for sub-second startup; serialize
+    # hardware codec probes after NPU init for heavy models.
+    defer_codec_probe = preview_spec.halo >= 12 and settings.device != "cpu"
     with ThreadPoolExecutor(max_workers=3) as init_pool:
         timeline_future = init_pool.submit(_inspect_input)
-        codec_future = init_pool.submit(
-            select_codecs, ffmpeg, source, info, settings, scale, output.suffix.lower()
+        codec_future = (
+            None
+            if defer_codec_probe
+            else init_pool.submit(
+                select_codecs, ffmpeg, source, info, settings, scale, output.suffix.lower()
+            )
         )
         version_future = init_pool.submit(_ffmpeg_version)
         runtime = _init_runtime()
         input_validation = timeline_future.result()
-        hardware_decode, hardware_encode, codec_evidence = codec_future.result()
         version = version_future.result()
+        if codec_future is not None:
+            hardware_decode, hardware_encode, codec_evidence = codec_future.result()
+        else:
+            hardware_decode, hardware_encode, codec_evidence = select_codecs(
+                ffmpeg, source, info, settings, scale, output.suffix.lower()
+            )
 
     source_frames = input_validation["count"]
     if runtime.spec.task != "upscale" or runtime.spec.scale not in {2, 4}:
@@ -728,7 +742,8 @@ def process_video(
                         if isinstance(row, dict)
                     )
                     progress.update_telemetry(accelerators, total_rss)
-                if perf_counter() - activity[0] > 60:
+                stall_timeout = max(60, 60 * settings.ensemble)
+                if perf_counter() - activity[0] > stall_timeout:
                     timed_out.set()
                     stop_children()
                     return
