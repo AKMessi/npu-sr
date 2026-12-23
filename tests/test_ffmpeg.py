@@ -353,3 +353,21 @@ def test_hardware_encode_probe_retries_hevc_without_camera_record(monkeypatch):
     assert len(calls) == 2
     assert ev["scenario"] is None
     assert "QCOM Hardware Encoder - HEVC" in ev["transform"]
+
+
+def test_encode_args_omits_input_thread_queue_size_for_modern_ffmpeg(tmp_path):
+    """FFmpeg 9.1+/master moved -thread_queue_size to output-only; never pass it before -i."""
+    info = VideoInfo(640, 360, Fraction(24), 10.0, 240, True, "h264")
+    args = encode_args(
+        tmp_path / "in.mp4",
+        tmp_path / "out.mp4",
+        info,
+        scale=2,
+        codec="av1",
+        hardware=True,
+        audio="copy",
+        bitrate="12M",
+        quality=20,
+        pixel_format="nv12",
+    )
+    assert "-thread_queue_size" not in args

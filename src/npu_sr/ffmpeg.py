@@ -721,8 +721,6 @@ def encode_args(
     args = [
         "-loglevel",
         "verbose",
-        "-thread_queue_size",
-        "8",
         "-f",
         "rawvideo",
         "-pix_fmt",

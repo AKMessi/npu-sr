@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "npu-sr"
-version = "4.0.1"
+version = "4.0.2"
 description = "Image and video enhancement on Snapdragon X Hexagon NPUs"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

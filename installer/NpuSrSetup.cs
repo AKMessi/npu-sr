@@ -17,8 +17,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("1-Click Windows Installer for NPU-SR (Qualcomm Hexagon NPU Super-Resolution)")]
 [assembly: AssemblyProduct("NPU-SR")]
 [assembly: AssemblyCompany("NPU-SR Contributors")]
-[assembly: AssemblyVersion("4.0.1.0")]
-[assembly: AssemblyFileVersion("4.0.1.0")]
+[assembly: AssemblyVersion("4.0.2.0")]
+[assembly: AssemblyFileVersion("4.0.2.0")]
 
 namespace NpuSrSetup
 {

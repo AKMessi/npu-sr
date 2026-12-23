@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.0.2 — 2026-12-23
+
+### FFmpeg 9.1+ / Git Master Compatibility Fix
+- Removed redundant `-thread_queue_size 8` input option before `-i pipe:0` in `src/npu_sr/ffmpeg.py` (`encode_args`). Upstream FFmpeg (9.1+ / git master) changed `-thread_queue_size` from an input option (where `8` was already the default) to an output-only muxer option, causing exit code `-22` (`Invalid argument`) when running `npu-sr video` against newer FFmpeg builds. Added regression test in `tests/test_ffmpeg.py`.
+
 ## 4.0.1 — 2026-12-23
 
 ### 1-Click Windows `.exe` Installer (No Python or Git Required) & Legacy VCD/DVD Restoration Fixes
