@@ -44,7 +44,7 @@ def check() -> None:
                 names = archive.getnames()
         else:
             continue
-        forbidden = {".dll", ".bin", ".onnx", ".pb", ".pyc", ".pth", ".npz"}
+        forbidden = {".dll", ".exe", ".bin", ".onnx", ".pb", ".pyc", ".pth", ".npz"}
         assert not any(Path(name).suffix in forbidden or ".venv" in name for name in names)
         assert any(name.endswith("TF-ESPCN-APACHE-2.0.txt") for name in names)
     print("Project metadata, documentation links, and package contents passed.")

@@ -86,6 +86,18 @@ See the [hardware matrix](docs/hardware-matrix.md) and [installation](docs/insta
 
 ## Install and Quickstart
 
+### Windows 1-Click Installer (Recommended — No Python or Git Required)
+
+Download and run **[`npu-sr-setup.exe`](https://github.com/AKMessi/npu-sr/releases/latest/download/npu-sr-setup.exe)** from the [latest release](https://github.com/AKMessi/npu-sr/releases/latest), or run the 1-line PowerShell installer:
+
+```powershell
+irm https://raw.githubusercontent.com/AKMessi/npu-sr/main/installer/install.ps1 | iex
+```
+
+`npu-sr-setup.exe` checks Microsoft Windows App Runtime 2.x, sets up an isolated native ARM64 (or x64) Python 3.12 runtime inside `%LOCALAPPDATA%\npu-sr\app` (never touching system Python), installs official Windows ML / ONNX Runtime + pinned FFmpeg, exposes only `npu-sr.exe` on your User `PATH`, and registers a clean **Installed Apps** uninstaller. Identical native Hexagon NPU throughput.
+
+### Developer / From Source
+
 ```powershell
 git clone https://github.com/AKMessi/npu-sr.git
 cd npu-sr

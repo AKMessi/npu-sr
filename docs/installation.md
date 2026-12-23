@@ -2,7 +2,38 @@
 
 The setup command is included in release wheels and source installations (v0.8+).
 
-## Snapdragon Windows
+## Windows 1-Click Installer (Recommended — No Python or Git Required)
+
+Download and run **[`npu-sr-setup.exe`](https://github.com/AKMessi/npu-sr/releases/latest/download/npu-sr-setup.exe)** from the
+[latest GitHub release](https://github.com/AKMessi/npu-sr/releases/latest) (GUI or silent CLI), or run the 1-line PowerShell installer:
+
+```powershell
+irm https://raw.githubusercontent.com/AKMessi/npu-sr/main/installer/install.ps1 | iex
+```
+
+What the installer does:
+1. Detects true native Windows architecture (`ARM64` vs `x64` via `IsWow64Process2`, immune to PowerShell 5.1 ARM64EC/x64 emulation).
+2. Checks for official Microsoft Windows App Runtime 2.x (`>= 2.3.0.0`) and runs Microsoft's official installer automatically if missing.
+3. Acquires standalone native `uv.exe` and installs an isolated native Python 3.12 runtime strictly inside `%LOCALAPPDATA%\npu-sr\app` (never modifies system Python or `~/.local/bin`).
+4. Installs the official `npu-sr` release wheel and official Windows ML / ONNX Runtime dependencies, then exposes **only** `npu-sr.exe` under `%LOCALAPPDATA%\npu-sr\app\bin` on your User `PATH`.
+5. Registers a standard **Settings -> Apps -> Installed Apps** uninstaller and runs `npu-sr setup --download-ffmpeg`.
+
+`npu-sr-setup.exe` is a ~38 KB MIT-licensed bootstrapper compiled from [installer/NpuSrSetup.cs](../installer/NpuSrSetup.cs) and [installer/install.ps1](../installer/install.ps1); it does not redistribute Microsoft, Qualcomm, or FFmpeg binaries.
+
+Silent CLI / scripting flags:
+
+```powershell
+# Silent unattended install
+npu-sr-setup.exe /S
+
+# Custom directory, skip FFmpeg download
+npu-sr-setup.exe /S --install-dir "D:\Tools\npu-sr" --no-ffmpeg
+
+# Uninstall cleanly (preserves cached models; add --purge-cache to remove models too)
+npu-sr-setup.exe --uninstall /S
+```
+
+## Snapdragon Windows (From Source / Existing Python)
 
 Use native Python 3.12 ARM64 and Windows 11 build 26100 or newer. Check
 `python -c "import platform; print(platform.machine())"` prints ARM64.

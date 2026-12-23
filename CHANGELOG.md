@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.0.1 — 2026-12-23
+
+### 1-Click Windows `.exe` Installer (No Python or Git Required) & Legacy VCD/DVD Restoration Fixes
+- **Native Windows 1-Click Installer (`npu-sr-setup.exe`) & PowerShell 1-Liner (`installer/install.ps1`):**
+  - Added pure MIT-licensed C# WinForms GUI + silent CLI installer (`installer/NpuSrSetup.cs`), standalone PowerShell installer (`installer/install.ps1`), and zero-dependency Windows `.NET Framework 4.x csc.exe` builder (`installer/build_installer.ps1`) producing a ~38 KB `npu-sr-setup.exe` release asset with SHA256 verification.
+  - Uses `kernel32.dll` `IsWow64Process2` (`0xAA64`) + `HKLM` fallback for 100% accurate native ARM64 detection even when invoked from Windows PowerShell 5.1 ARM64EC/x64 processes.
+  - Automatically checks/installs official Microsoft Windows App Runtime 2.x, installs an isolated native ARM64/x64 Python 3.12 runtime strictly inside `%LOCALAPPDATA%\npu-sr\app` via standalone `uv.exe` (`--no-bin`, `UV_PYTHON_PREFERENCE=only-managed`), exposes **only** `npu-sr.exe` on User `PATH`, registers a clean Windows Installed Apps uninstaller (`--uninstall` / `--purge-cache`), and runs `npu-sr setup --download-ffmpeg`.
+  - Added `tests/test_installer.py` and Windows CI verification in `.github/workflows/ci.yml`, plus `.exe` guard in `scripts/check_project.py`.
+- **Legacy PAL VCD / DVD MPEG-1/2 Restoration Improvements:**
+  - Fixed `_choose_cfr_fps` (`src/npu_sr/ffmpeg.py`) to preserve exact coded standard rates (e.g. `25/1` PAL VCD/DVD when `r_frame_rate` reports `50/1` field rate) while still snapping non-standard phone VFR rationals (`2991/100 → 30000/1001`).
+  - Added `mp2` to MP4-incompatible audio codecs so `--audio auto` cleanly transcodes VCD MP2 audio to 192k AAC with `+faststart`.
+  - Updated `--target` with `--preserve-sar` to bake non-square PAL/NTSC SAR into exact square target pixels (`setsar=1`, e.g., PAL VCD `1442×1080`).
+  - Passed `-fflags +genpts+igndts` in `src/npu_sr/resumable.py` when segmenting legacy `.dat`/`.mpg`/`.mpeg`/`.vob`/`.ts`/`.m2ts` streams.
+
 ## 4.0.0 — 2026-12-23
 
 ### Maximum NPU Quality, Mixed-Precision Acceleration, Multi-Frame VSR & Face Restoration

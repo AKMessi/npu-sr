@@ -70,3 +70,14 @@ jobs:
           python -m twine check dist/*
           python scripts/check_project.py
           npu-sr --version
+      - name: Build and verify Windows 1-click installer (npu-sr-setup.exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File installer/build_installer.ps1
+          $exe = Resolve-Path release-assets/npu-sr-setup.exe
+          $shaFile = (Get-Content release-assets/npu-sr-setup.exe.sha256 -Raw).Trim()
+          $actual = (Get-FileHash -Path $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $shaFile.StartsWith($actual)) { throw "Installer SHA256 mismatch" }
+          $p = Start-Process -FilePath $exe -ArgumentList "--help" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "npu-sr-setup.exe --help failed with $($p.ExitCode)" }
