@@ -1,0 +1,46 @@
+# npu-sr
+
+> High-throughput, quality-ceiling local image and video super-resolution, blind restoration, in-RAM 2-stage chaining, motion-compensated 3-frame VSR, dynamic W8A16/W8A8 quantization, and 100%-NPU face restoration built for Qualcomm Snapdragon X Hexagon NPUs (Windows 11 ARM64) with CPU fallback (Linux/x64).
+
+## Install (Windows — No Python or Git Required)
+
+- 1-Click Installer EXE: https://github.com/AKMessi/npu-sr/releases/latest/download/npu-sr-setup.exe
+- PowerShell 1-Liner: `irm https://raw.githubusercontent.com/AKMessi/npu-sr/main/installer/install.ps1 | iex`
+- Diagnostics: `npu-sr doctor`
+
+## Primary Guide for AI Agents
+
+Read [docs/guide.md](docs/guide.md) first whenever a user asks for the best `npu-sr` command, model, preset, precision, or flags for their video/photo/folder.
+
+### Agent 5-Step Rulebook
+
+1. **Always probe videos first:** Run `ffprobe -v error -show_format -show_streams -of json "INPUT"` to check resolution, `avg_frame_rate` vs `r_frame_rate` (`--allow-vfr`), `sample_aspect_ratio` (`--preserve-sar` + `--target 1080p`), rotation (`--auto-rotate`), HDR (`--hdr-to-sdr`), audio codec (`--audio auto`), SD color (`--color-standard bt709`), and duration (>5 min → `--resume`).
+2. **Match model class to source degradation (never mix them):**
+   - Clean 720p/1080p → 2× fast: `--preset realtime` (128–222 FPS) or `--preset fast-quality` (59 FPS RGB INT8).
+   - Clean 720p/1080p → 2× best SOTA speed/quality: `--preset ultra --precision w8a8` (4.77× faster SPAN @ 44.7 dB) or `--precision w8a16` (46.6 dB).
+   - Clean 2×/4× archival ceiling: `--preset ceiling` or `--preset 4x-ceiling` + `--bit-depth 10 --encode software --codec av1 --quality 14 --encode-preset medium`.
+   - Compressed web / YouTube 270p–480p → 1080p: `--preset restore-fast --precision w8a16 --target 1080p --audio auto` (or `--preset restore-soft` / `--preset restore-filmic`).
+   - Old family `.AVI` / VHS / PAL-NTSC VCD `.DAT` / DVD `.VOB` → 1080p: `--preset restore-cinema --stage2-precision w8a8 --multi-frame 0.5 --preserve-sar --target 1080p --color-standard bt709 --audio auto --allow-vfr --encode software --codec h264 --quality 16 --resume`.
+   - 1× native-resolution cleanup: `--preset denoise-pro --multi-frame 0.6` (sensor noise) or `--preset deh264` (H.264/MPEG blocks).
+   - Anime: `--preset anime-2x --precision w8a16` (2×), `--preset anime` (4× fast), `--preset anime-pro` (4× max quality; never use `--face-restore`).
+   - Portraits/old photos: `npu-sr upscale photo.jpg -o out.png --model clear-reality-x4 --face-restore 0.6 --device npu`.
+3. **Respect `--precision` hardware guards:**
+   - Supports `w8a16` & `w8a8`: `span-*`, `clear-reality-*`, `nomos-span-x4`, `realesr-general-x4v3`, `realesr-animevideo*`, `edsr-base-*`, `realplksr-ln-*`, non-INT8 `quicksrnet-*`.
+   - `fp16` ONLY (fail-closed): 23-block RRDBNets (`realesrgan-x2plus`, `realesrgan-x4plus`, `realesrnet-x4plus`, `nomos-esrgan-x2`, `nomos2-esrgan-x4`), `safmn-l-*`, `denoise-plksr-x1`, `deh264-plksr-x1`, `nomos-webphoto-plksr-x4`. On `restore-cinema`, keep Stage 1 `fp16` and use `--stage2-precision w8a8`.
+4. **Respect knob bounds:**
+   - `--multi-frame 0.5–0.6`: noisy/old/compressed video only (+4 dB PSNR); keep `0.0` on clean footage & anime.
+   - `--face-restore 0.5–0.65`: close-up human portraits/family clips only (~600 ms/face on NPU); keep `0.0` on anime & long crowd videos.
+   - `--denoise-strength 0.0–1.0`: valid ONLY on `realesr-general-x4v3` and `realesrgan-x4plus`.
+   - `--quality` (CRF) is software-encode only; `--bitrate` (`auto` / `12M`) is hardware-encode only.
+5. **Non-Snapdragon fallback:** On Linux or x64 Windows without a Qualcomm NPU, append `--device cpu --decode software --encode software`.
+
+## Documentation
+
+- [Universal Command & Model Selection Guide](docs/guide.md): Complete intake workflow, decision matrix, all 26 presets, precision rules, tuning knobs, guardrails, and copy-paste recipes.
+- [Model Registry (41 + 2 Models)](docs/models.md): Full model table, architectures, licenses, and auxiliary face models.
+- [Installation Guide](docs/installation.md): 1-click Windows `npu-sr-setup.exe`, PowerShell 1-liner, silent CLI flags, source install, and Linux CPU install.
+- [Troubleshooting](docs/troubleshooting.md): Actionable fixes for QNN, Windows App Runtime, FFmpeg, and hardware codec errors.
+- [FFmpeg & Hardware Codecs](docs/ffmpeg.md): Pinned FFmpeg details, D3D11VA / Media Foundation proofs, and codec selection.
+- [Architecture](docs/architecture.md): Streaming pipeline, zero-fallback QNN proof contract, and memory bounds.
+- [QNN Details](docs/qnn.md): Qualcomm HTP execution, context caching, and W8A16/W8A8 quantization details.
+- [v4.0 Benchmarks](benchmarks/v4.0/summary.md): Live Snapdragon X Plus throughput, W8A16/W8A8 fidelity, multi-frame VSR, and face restoration numbers.

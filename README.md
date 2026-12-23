@@ -111,6 +111,8 @@ npu-sr doctor
 
 ### Video Upscaling, Blind Restoration & v4.0 Ceiling Commands
 
+> **Not sure which model, preset, or flags fit your file?** See the **[Universal Command & Model Selection Guide](docs/guide.md)** (decision matrix, all 26 presets, precision guardrails, and copy-paste recipes) — or hand **[`llms.txt`](llms.txt)** to any AI assistant (ChatGPT, Claude, Gemini, Cursor, T3 Code) alongside your file details for the exact optimal command.
+
 ```powershell
 # Default fastest 2x NV12 video (~128 FPS 540p->1080p, ~33 FPS 1080p->4K)
 npu-sr video input.mp4 -o enhanced.mp4
@@ -176,7 +178,7 @@ flowchart TD
   and face restoration sessions).
 - **Real-time telemetry:** Native Windows `pdh.dll` counters report live NPU, hardware
   Decode, and Encode percentages alongside FPS, ETA, and working-set RAM in `<1 ms`.
-- **Full documentation:** [Architecture](docs/architecture.md) · [Models](docs/models.md) ·
+- **Full documentation:** **[Command & Model Guide](docs/guide.md)** · **[AI Agent Index (`llms.txt`)](llms.txt)** · [Architecture](docs/architecture.md) · [Models](docs/models.md) ·
   [QNN](docs/qnn.md) · [Video Pipeline](docs/video-pipeline.md) ·
   [Image Pipeline](docs/image-pipeline.md) · [Hardware Codecs](docs/hardware-codecs.md) ·
   [FFmpeg](docs/ffmpeg.md) · [Benchmarking](docs/benchmarking.md) ·

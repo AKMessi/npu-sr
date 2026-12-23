@@ -23,13 +23,15 @@ def check() -> None:
         "CONTRIBUTING.md",
         "SECURITY.md",
         "CHANGELOG.md",
+        "llms.txt",
+        "docs/guide.md",
         "docs/architecture.md",
         "docs/qnn.md",
         "docs/benchmarking.md",
         "docs/troubleshooting.md",
     ]
     assert all((ROOT / path).is_file() for path in required)
-    for path in [ROOT / "README.md", *(ROOT / "docs").glob("*.md")]:
+    for path in [ROOT / "README.md", ROOT / "llms.txt", *(ROOT / "docs").glob("*.md")]:
         content = path.read_text(encoding="utf-8")
         for target in re.findall(r"\]\(([^)]+)\)", content):
             if target.startswith(("https://", "http://", "#")):
