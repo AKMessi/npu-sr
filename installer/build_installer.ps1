@@ -44,7 +44,18 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path $outExe)) {
     throw "csc.exe build failed with exit code $LASTEXITCODE."
 }
 
-$hash = (Get-FileHash -Path $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $stream = [System.IO.File]::OpenRead($outExe)
+    try {
+        $hashBytes = $sha.ComputeHash($stream)
+    } finally {
+        $stream.Dispose()
+    }
+} finally {
+    $sha.Dispose()
+}
+$hash = ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
 $size = (Get-Item $outExe).Length
 "$hash  npu-sr-setup.exe" | Set-Content -Path "$outExe.sha256" -Encoding ascii
 Write-Host "Built: $outExe ($size bytes)"

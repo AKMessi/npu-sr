@@ -125,6 +125,9 @@ namespace NpuSrSetup
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8
                 };
+                // Clear inherited PSModulePath (e.g. from PowerShell 7 / pwsh) so
+                // Windows PowerShell 5.1 always loads its own built-in modules cleanly.
+                psi.EnvironmentVariables.Remove("PSModulePath");
                 using (var proc = new Process { StartInfo = psi })
                 {
                     proc.OutputDataReceived += (s, e) => { if (e.Data != null && onLine != null) onLine(e.Data); };

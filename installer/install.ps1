@@ -209,8 +209,10 @@ if (-not (Test-Path $uvExe)) {
     $uvZip = Join-Path $env:TEMP "npu-sr-uv-$uvTriple.zip"
     try {
         Invoke-WebRequest -Uri $uvUrl -OutFile $uvZip -UseBasicParsing
+        if (Test-Path $uvDir) { Remove-Item -Path $uvDir -Recurse -Force -ErrorAction SilentlyContinue }
         New-Item -ItemType Directory -Path $uvDir -Force | Out-Null
-        Expand-Archive -Path $uvZip -DestinationPath $uvDir -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($uvZip, $uvDir)
         if (-not (Test-Path $uvExe)) {
             $foundUv = Get-ChildItem -Path $uvDir -Filter "uv.exe" -Recurse | Select-Object -First 1
             if ($foundUv) {
